@@ -1,0 +1,12 @@
+# Store text with LF in the repository; Windows checkouts get CRLF back.
+* text=auto
+
+# Windows scripts must keep CRLF line endings to run reliably.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Binary files: never convert or diff as text.
+*.png binary
+*.ico binary
+*.task binary

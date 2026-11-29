@@ -1,0 +1,85 @@
+# ── MARK LIII — what never belongs in the repository ──────────────────────────
+# Everything listed here is created by the app on first run. A fresh clone with
+# none of it present boots straight to the setup screen, which is the intended
+# first experience — so nothing here needs to be committed, and some of it must
+# never be.
+
+# ── Secrets. Committing any of these publishes them. ──────────────────────────
+config/api_keys.json*
+config/certs/
+config/whatsapp_web/
+**/token*.json
+**/client_secret*.json
+*credentials*.json
+.env
+.env.*
+.aws/
+.ssh/
+
+# ── Personal data the assistant accumulates about you ─────────────────────────
+memory/long_term.json
+memory/conversation_history.json
+memory/tasks/
+memory/skills/
+memory/recovery/
+memory/*.bak
+memory/*.corrupt-*
+memory/*.tmp
+config/*.bak
+config/*.corrupt-*
+config/*.tmp
+config/model_cache.json
+config/model_health.json
+config/omniroute.json
+backups/
+.jarvis_backups/
+# Generated diagnostics include screenshots, logs and copies of local source.
+reports/
+graphify-out/
+UPGRADE_NOTES.md
+IMPLEMENTATION_REPORT.md
+# Personal development prompt used while upgrading this copy; not part of the app.
+master_prompt.txt
+memory/*.db
+
+# ── Python build noise ────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# ── Virtual environments ──────────────────────────────────────────────────────
+.venv/
+.test-deps/
+venv/
+env/
+ENV/
+
+# ── Editors and operating systems ─────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ── Runtime output ────────────────────────────────────────────────────────────
+*.log
+logs/
+downloads/
+screenshots/
+
+# Only the Python package and the application icon ship from the settings folder.
+config/*
+!config/__init__.py
+!config/jarvis.ico
+config/vault/
+config/integrations.json*
+
+# Jarvis Ultimate local settings and notebook
+config/ultimate.json
+memory/ultimate_notes.sqlite3*

@@ -1,0 +1,10 @@
+{
+  "indexes": [],
+  "fieldOverrides": [
+    {"collectionGroup": "jarvis_anywhere_devices", "fieldPath": "tasks", "indexes": []},
+    {"collectionGroup": "jarvis_anywhere_devices", "fieldPath": "token_hash", "indexes": []},
+    {"collectionGroup": "jarvis_anywhere_devices", "fieldPath": "pair_hash", "indexes": []},
+    {"collectionGroup": "jarvis_anywhere_devices", "fieldPath": "candidate", "indexes": []},
+    {"collectionGroup": "jarvis_anywhere_devices", "fieldPath": "submissions", "indexes": []}
+  ]
+}

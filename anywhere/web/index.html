@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#101719">
+  <title>JARVIS Anywhere</title>
+  <link rel="manifest" href="/assets/manifest.webmanifest">
+  <link rel="icon" href="/assets/icon-192.png">
+  <link rel="stylesheet" href="/assets/style.css">
+  <script defer src="/assets/app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <img src="/assets/icon-192.png" width="42" height="42" alt="">
+    <div><h1>JARVIS Anywhere</h1><p id="account">Your laptop, within reach</p></div>
+    <button id="settings-button" type="button" class="secondary" hidden>Settings</button>
+  </header>
+  <main>
+    <p id="notice" class="notice" role="status" hidden></p>
+    <button id="retry-connection" type="button" class="secondary" hidden>Retry connection</button>
+    <section id="login" class="panel" hidden>
+      <h2>Sign in</h2>
+      <form id="login-form">
+        <label id="email-label">Email <input id="email" type="email" autocomplete="username"></label>
+        <label><span id="key-label">Password</span> <input id="password" type="password" autocomplete="current-password" required></label>
+        <button type="submit">Sign in</button>
+      </form>
+    </section>
+    <section id="pairing" class="panel" hidden>
+      <h2>Pair a laptop</h2>
+      <p>Start pairing in Jarvis on your laptop. Open its private pairing link on this phone, then approve your account on the laptop.</p>
+      <form id="pair-form">
+        <label>Private pairing link <input id="pair-link" type="url" autocomplete="off" inputmode="url" required></label>
+        <button type="submit">Request pairing</button>
+      </form>
+    </section>
+    <section id="workspace" hidden>
+      <div class="device panel">
+        <label>Laptop <select id="device"></select></label>
+        <span id="availability" class="badge"></span>
+      </div>
+      <section id="empty" class="empty">
+        <h2>What’s on your mind?</h2>
+        <p>Tap Ask for a question like “Why is the sky blue?” Tap Run command for a laptop task like “Open Notepad.”</p>
+      </section>
+      <div class="history-head">
+        <h2 class="history-title">Task history</h2>
+        <button id="clear-history" type="button" class="secondary compact" hidden>Clear finished</button>
+      </div>
+      <ol id="tasks" aria-label="Task history"></ol>
+      <form id="composer" class="composer">
+        <label id="context-label" hidden>Question context
+          <select id="question-context"><option value="">New question</option></select>
+        </label>
+        <label class="sr-only" for="command">Question or command for Jarvis</label>
+        <textarea id="command" maxlength="800" rows="2" placeholder="Ask a question or enter a laptop command…" required></textarea>
+        <div class="composer-actions">
+          <button id="mic" type="button" class="secondary" hidden>Speak</button>
+          <button id="ask" type="submit">Ask</button>
+          <button id="send" type="submit" class="secondary">Run command</button>
+        </div>
+      </form>
+    </section>
+  </main>
+  <dialog id="settings">
+    <h2>Settings</h2>
+    <p id="dialog-status" role="status" hidden></p>
+    <div class="settings-actions">
+      <button id="enable-notify" class="secondary" type="button" hidden>Enable task notifications</button>
+      <button id="install" class="secondary" type="button" hidden>Install on this device</button>
+      <button id="pair-another" class="secondary" type="button">Pair another laptop</button>
+      <button id="revoke-device" class="danger" type="button">Revoke selected laptop</button>
+      <button id="revoke-sessions" class="danger" type="button">Sign out all phones</button>
+      <button id="logout" class="secondary" type="button">Sign out</button>
+      <form method="dialog"><button type="submit">Done</button></form>
+    </div>
+  </dialog>
+</body>
+</html>

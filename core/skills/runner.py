@@ -329,6 +329,17 @@ class SkillRunner:
         raise StepFailed(f"Step {step.id} has no way to find what it clicks.", "target_missing")
 
     def _do(self, step: Step, sk: Skill, stop: threading.Event) -> str:
+        if step.kind == "specialist_reviews":
+            import asyncio
+            from core.prime.runtime import coordinator
+            from core.prime.workflow import run_reviews
+            from .schema import validate
+            if sk.status != "approved" or validate(sk):
+                raise StepFailed("This review workflow needs a valid approved skill.", "step_failed")
+            receipt = asyncio.run(run_reviews(coordinator(), step.args["proposal"], step.args["objective"], stop))
+            if receipt["status"] != "COMPLETED":
+                raise StepFailed("The review workflow returned " + receipt["status"], "step_failed")
+            return "Verified review receipts for task " + receipt["task_id"]
         if step.kind == "wait":
             self._wait(float(step.wait_after or 1.0), stop)
             return "waited"
@@ -380,6 +391,7 @@ class SkillRunner:
         stop = stop or threading.Event()
         self._last_mouse = None
         self.healed = []
+        review_receipts = []
         missing = missing_values(sk, values or {})
         if missing:
             return RunResult(False, "needs_input", "To run '" + sk.name + "' I need: " + ", ".join(missing) + ".\n[ASK_USER] Ask the user for the missing values.")
@@ -404,7 +416,9 @@ class SkillRunner:
                     if why:
                         raise StepFailed(why + " I stopped instead of guessing.", "ui_changed")
                 try:
-                    self._do(step, sk, stop)
+                    outcome = self._do(step, sk, stop)
+                    if step.kind == "specialist_reviews":
+                        review_receipts.append(outcome)
                 except StepFailed:
                     if step.optional:
                         continue
@@ -422,6 +436,8 @@ class SkillRunner:
             if e.rule == "user_moved_mouse":
                 return RunResult(False, "cancelled", f"Stopped on request: {e} ({done} of {len(sk.steps)} steps done.)", done)
             return RunResult(False, "failed", msg + f" ({done} of {len(sk.steps)} steps were done.)", done)
+        if review_receipts and len(review_receipts) == len(sk.steps) and not sk.verification:
+            return RunResult(True, "success", review_receipts[-1], done, True, review_receipts)
         return self._verify(sk, vals, done)
 
     def _verify(self, sk: Skill, vals: dict, done: int) -> RunResult:

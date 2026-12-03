@@ -17,7 +17,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Optional
 
 SCHEMA_VERSION = 1
-STEP_KINDS = ("launch", "focus", "click", "type", "key", "scroll", "wait", "tool")
+STEP_KINDS = ("launch", "focus", "click", "type", "key", "scroll", "wait", "tool", "specialist_reviews")
 STATUSES = ("draft", "approved", "disabled")
 _PARAM_RE = re.compile(r"\{([a-z][a-z0-9_]{0,39})\}")
 _NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
@@ -248,6 +248,15 @@ def validate(sk: Skill) -> list[str]:
             out.append(f"step {s.id} presses no key")
         if s.kind == "tool" and not s.tool:
             out.append(f"step {s.id} names no tool")
+        if s.kind == "specialist_reviews":
+            from core.prime.workflow import review_steps
+            try:
+                if len(sk.steps) != 1 or set(s.args) != {"proposal", "objective"} or not isinstance(
+                        s.args["objective"], str) or not 0 < len(s.args["objective"]) <= 1000:
+                    raise ValueError("Use one bounded, local review workflow")
+                review_steps(s.args["proposal"])
+            except (TypeError, KeyError, ValueError) as exc:
+                out.append(str(exc))
         if s.kind in ("launch", "focus") and not (s.app or (s.target and s.target.window_process)):
             out.append(f"step {s.id} does not say which app")
         used |= placeholders(s.text) | placeholders(s.args) | placeholders(s.keys)

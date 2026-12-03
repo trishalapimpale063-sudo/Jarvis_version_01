@@ -130,6 +130,7 @@ class Panel(QObject):
         menu = QMenu(button)
         for title, callback in (
             ("Experience settings", self.settings), ("Visual Intelligence Hub", self.visuals),
+            ("Agents", self.agents),
             ("Your World", self.world), ("Notes & reminders", self.notes),
             ("Desktop Copilot & documents", self.copilot), ("Save a desktop background", self.wallpaper), ("Anywhere setup & status", self.anywhere),
             ("All settings & integrations", window._open_settings_hub), ("Performance & privacy", self.diagnostics), ("Take the tour", self.tour),
@@ -531,6 +532,10 @@ class Panel(QObject):
     def visuals(self):
         from .visuals import VisualHub
         self.dialog("visuals", VisualHub)
+
+    def agents(self):
+        from .agents import AgentCenter
+        self.dialog("agents", lambda parent: AgentCenter(self, parent))
 
     def world(self):
         from .productivity import World

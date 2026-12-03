@@ -4889,7 +4889,24 @@ class MainWindow(QMainWindow):
     def _on_composer_send(self, text: str):
         if not text:
             return
-        self._chat_area.add_message("user", text)
+        from core.prime.registry import VERSIONS
+        command = text.strip().rstrip(".!?").casefold()
+        if command == "return to jarvis" or (command.startswith("talk to ") and command[8:] in VERSIONS):
+            agent = command[8:] if command.startswith("talk to ") else None
+            self._prime_agent, self._prime_scope = agent, None
+            label = agent.upper() if agent else "JARVIS"
+            self._composer.edit.setPlaceholderText("Message " + label)
+            self._chat_area.add_message("system", "Chatting with " + label + ".")
+            return
+        specialist = getattr(self, "_prime_agent", None)
+        self._chat_area.add_message("user", (specialist.upper() + " · " if specialist else "") + text)
+        if specialist and self.on_text_command:
+            scope = getattr(self, "_prime_scope", None)
+            self._prime_scope = None
+            self._apply_state("THINKING")
+            threading.Thread(target=self.on_text_command, args=(text,), kwargs={
+                "specialist": specialist, "scope": scope}, daemon=True).start()
+            return
         from core.presentation import current_task_progress, is_task_progress_question
         if is_task_progress_question(text):
             # A status check can arrive while the current reply is still streaming.
@@ -4906,6 +4923,9 @@ class MainWindow(QMainWindow):
             self._composer.set_attached_file(fn)
 
     def _start_new_chat(self):
+        if getattr(self, "_prime_agent", None):
+            self._prime_agent = self._prime_scope = None
+            self._composer.edit.setPlaceholderText("Message JARVIS")
         self._chat_area.clear_chat_view()
         self._chat_area.add_message(
             "assistant",

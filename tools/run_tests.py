@@ -10,6 +10,7 @@ import time
 import subprocess
 
 ROOT = Path(__file__).resolve().parent.parent
+os.environ["JARVIS_TEST_AGENT_ROOT"] = str(ROOT.parent / "Agents")
 sys.path.insert(0, str(ROOT))
 deps = ROOT / ".test-deps"
 if deps.is_dir():

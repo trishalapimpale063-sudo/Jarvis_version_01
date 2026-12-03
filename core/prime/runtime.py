@@ -1,0 +1,386 @@
+"""One trusted desktop coordinator for finite, read-only specialist work."""
+from __future__ import annotations
+
+import asyncio
+import base64
+from collections import deque
+from dataclasses import asdict
+from pathlib import Path
+import os
+import re
+import signal
+import subprocess
+import tempfile
+import threading
+import time
+import uuid
+
+from .registry import Registry, TOOLS, VERSIONS
+from .router import Route, classify
+from .sdk import AgentContext, AgentRequest, AgentResult, Limits, TaskStop, decode, encode
+
+WORKER = Path(__file__).with_name("worker.py")
+FRAME = 2_000_000
+FILE_TYPES = {"forge": {".py", ".js", ".ts", ".txt"}, "oracle": {".txt", ".md"},
+              "quantum": {".csv"}, "sentinel": {".py", ".json", ".txt", ".kt", ".toml", ".xml"},
+              "athena": {".txt", ".md"}}
+
+
+def snapshot(agent, name, blob):
+    if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _.-]{0,80}", name) or ".." in name
+            or Path(name).suffix.lower() not in FILE_TYPES.get(agent, set())
+            or name.split(".")[0].upper() in {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+            or re.search(r"password|credential|secret|api[_-]?keys|token", name, re.I)
+            or not isinstance(blob, bytes) or not 0 < len(blob) <= 240000):
+        raise ValueError("Select a supported non-secret text file of up to 240 KB.")
+    return AgentContext(agent, {name: blob})
+
+
+class Activity:
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.history = deque(maxlen=160)
+        self.listeners = set()
+
+    def add(self, task, stage, agent="", **details):
+        event = {"task": task, "agent": agent, "stage": stage, "time": time.time(), **details}
+        with self.lock:
+            self.history.append(event)
+            listeners = tuple(self.listeners)
+        for fn in listeners:
+            try:
+                fn(event.copy())
+            except (RuntimeError, ReferenceError):
+                pass
+
+    def rows(self):
+        with self.lock:
+            return list(self.history)
+
+
+class Budget:
+    """All mutations happen on the parent event loop, ahead of the operation."""
+    def __init__(self, limits, cancel):
+        self.limits, self.cancel = limits, cancel
+        self.deadline = time.monotonic() + limits.seconds
+        self.calls = self.tools = self.activations = 0
+        self.inputs = self.outputs = 0
+        self.input_reported = self.output_reported = self.reported = 0
+        self.reserved_cost = self.reported_cost = 0.0
+
+    def check(self):
+        if self.cancel.is_set():
+            raise TaskStop("cancelled", "Cancelled by the caller.")
+        if time.monotonic() >= self.deadline:
+            raise TaskStop("deadline", "The parent task reached its time limit.")
+
+    def admit(self, kind):
+        self.check()
+        field, limit = {"activation": ("activations", self.limits.activations),
+                        "tool": ("tools", self.limits.tool_calls)}[kind]
+        if getattr(self, field) >= limit:
+            raise TaskStop("budget", "The parent " + kind + " budget is exhausted.")
+        setattr(self, field, getattr(self, field) + 1)
+
+    async def model(self, gateway, payload):
+        self.check()
+        if gateway is None or self.calls >= self.limits.model_calls:
+            raise TaskStop("budget", "The parent model-call allowance is exhausted.")
+        # Conservative UTF-8 byte bound for tokenized text plus framing and schema.
+        inputs = len(encode(payload).encode()) + 256
+        outputs = min(payload["max_tokens"], self.limits.output_tokens - self.outputs)
+        if type(outputs) is not int or outputs <= 0 or self.inputs + inputs > self.limits.input_tokens:
+            raise TaskStop("budget", "Insufficient parent token allowance.")
+        amount = gateway.estimate(inputs, outputs)
+        if self.reserved_cost + amount > self.limits.dollars:
+            raise TaskStop("budget", "The call exceeds the parent spending allowance.")
+        self.calls += 1
+        self.inputs += inputs
+        self.outputs += outputs
+        self.reserved_cost += amount
+        reply = await gateway.complete({**payload, "max_tokens": outputs}, self.deadline - time.monotonic())
+        used_in, used_out = reply.get("input_tokens"), reply.get("output_tokens")
+        if all(type(v) is int and v >= 0 for v in (used_in, used_out)):
+            self.inputs += used_in - inputs
+            self.outputs += used_out - outputs
+            self.input_reported += used_in
+            self.output_reported += used_out
+            self.reported += 1
+            cost = gateway.estimate(used_in, used_out)
+            self.reserved_cost += cost - amount
+            self.reported_cost += cost
+        self.check()
+        return reply
+
+    def usage(self):
+        return {"activations": self.activations, "tool_calls": self.tools, "model_calls": self.calls,
+                "reported_calls": self.reported, "reported_input_tokens": self.input_reported,
+                "reported_output_tokens": self.output_reported, "reserved_input_tokens": self.inputs,
+                "reserved_output_tokens": self.outputs, "reserved_usd": self.reserved_cost,
+                "estimated_usd_from_reported_usage": self.reported_cost}
+
+
+def child_env():
+    keys = {"SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "TEMP", "TMP", "PROGRAMDATA", "LOCALAPPDATA",
+            "USERPROFILE", "PATH", "LANG", "LC_ALL"}
+    env = {k: v for k, v in os.environ.items() if k.upper() in keys}
+    env.update(OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1")
+    return env
+
+
+async def worker(package, packet, on_frame):
+    with tempfile.TemporaryDirectory(prefix="jarvis-prime-") as scratch:
+        process = await asyncio.create_subprocess_exec(
+            str(package.python), "-I", "-S", "-B", "-u", str(WORKER), str(package.directory), package.manifest.agent_id,
+            cwd=scratch, env=child_env(), limit=FRAME, stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), start_new_session=os.name != "nt")
+        try:
+            process.stdin.write((encode(packet) + "\n").encode())
+            await process.stdin.drain()
+            while True:
+                line = await process.stdout.readline()
+                if not line or len(line) > FRAME:
+                    raise ValueError("Worker exited without a bounded protocol response")
+                frame = decode(line)
+                kind, value = frame["kind"], frame["value"]
+                if kind in ("result", "health", "error"):
+                    return kind, value
+                try:
+                    reply = {"value": await on_frame(kind, value)}
+                except TaskStop as exc:
+                    if exc.code not in {"rate_limited", "provider_unavailable"}:
+                        raise
+                    reply = {"error": exc.code}
+                process.stdin.write((encode(reply) + "\n").encode())
+                await process.stdin.drain()
+        finally:
+            process.stdin.close()
+            if process.returncode is None:
+                try:
+                    if os.name == "nt":
+                        process.kill()
+                    else:
+                        os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            await process.wait()
+
+
+def prepare_context(agent, scope, reports):
+    files = scope.files if scope else {}
+    if files and agent == "oracle":
+        return {"mode": "documents"}
+    if files and agent == "quantum":
+        return {"dataset": next(iter(files))}
+    if files and agent == "sentinel" and any(name.casefold() == "androidmanifest.xml" for name in files):
+        return {"mode": "android"}
+    if reports and agent == "nexus":
+        rows = []
+        for r in reports:
+            view = {k: r[k] for k in ("protocol_version", "task_id", "agent_id", "status", "summary",
+                                      "assumptions", "limitations")}
+            view["findings"] = [{k: f[k] for k in ("text", "source_ids") if k in f} for f in r["findings"][:12]]
+            view["sources"] = [{k: s[k] for k in ("id", "name", "kind", "date", "url", "limitation") if k in s}
+                               for s in r["sources"][:24]]
+            rows.append({"agent_id": r["agent_id"], "objective": r["objective"], "result": view,
+                         "model": r.get("model") or "deterministic"})
+        return {"reports": rows, "review_round": 1}
+    if scope and scope.online and agent == "oracle":
+        return {"mode": "academic"}
+    return {}
+
+
+class Coordinator:
+    def __init__(self, registry=None):
+        self.registry = registry or Registry()
+        self.activity = Activity()
+
+    async def health(self, agent):
+        state = self.registry.state(agent)
+        if state in {"DISABLED", "UNAVAILABLE"}:
+            return state
+        try:
+            package = self.registry.package(agent)
+            package.verify()
+            kind, value = await asyncio.wait_for(worker(package, {"health": True}, None), 12)
+            state = (value["state"] if kind == "health" and value["version"] == package.manifest.version
+                     else value if kind == "error" else "INCOMPATIBLE")
+        except ValueError:
+            state = "INCOMPATIBLE"
+        except Exception:
+            state = "INITIALIZATION_FAILED"
+        self.registry.record(agent, state)
+        return state
+
+    async def run(self, route: Route, *, scopes=(), limits=None, cancel=None, gateway=None, model_agents=None,
+                  _budget=None):
+        if not route.agents or len(set(route.agents)) != len(route.agents) or any(a not in VERSIONS for a in route.agents):
+            raise ValueError("Select known, unique specialists")
+        if not route.query.strip() or len(route.query) > 8000:
+            raise ValueError("Enter an objective of 1 to 8000 characters")
+        scopes = tuple(scopes)
+        by_agent = {s.agent_id: s for s in scopes}
+        if len(by_agent) != len(scopes) or not by_agent.keys() <= set(route.agents):
+            raise ValueError("Scope must belong to one selected specialist")
+        for scope in scopes:
+            if len(scope.files) > 1 or (scope.online and (scope.agent_id != "oracle" or scope.files)):
+                raise ValueError("Use one local snapshot or one authorized public research objective")
+            for name, blob in scope.files.items():
+                snapshot(scope.agent_id, name, blob)
+        limits = limits or Limits()
+        budget = _budget or Budget(limits, cancel or threading.Event())
+        model_agents = set(model_agents if model_agents is not None else route.agents)
+        gateways = gateway if isinstance(gateway, dict) else dict.fromkeys(model_agents, gateway)
+        if any(s.files and gateways.get(s.agent_id) for s in scopes):
+            raise ValueError("Selected files are local-only. Model sharing requires a separate text objective.")
+        parent = uuid.uuid4().hex[:12]
+        started = time.monotonic()
+        emit = lambda stage, agent="", **kw: self.activity.add(parent, stage, agent, **kw)
+        emit("received")
+        emit("classified", category=route.category, agents=list(route.agents))
+        semaphore = asyncio.Semaphore(limits.concurrent)
+        results = []
+        unresolved = []
+
+        async def invoke(agent, reports=()):
+            tick = time.monotonic()
+            try:
+                async with semaphore:
+                    budget.check()
+                    if not limits.depth:
+                        raise TaskStop("budget", "Specialist depth allowance is zero.")
+                    state = self.registry.state(agent)
+                    if state in {"DISABLED", "UNAVAILABLE", "INCOMPATIBLE"}:
+                        raise TaskStop(state.lower(), agent.upper() + " is " + state.lower() + ".")
+                    package = self.registry.package(agent)
+                    try:
+                        package.verify()
+                    except ValueError as exc:
+                        self.registry.record(agent, "INCOMPATIBLE")
+                        raise TaskStop("incompatible", str(exc)) from exc
+                    budget.admit("activation")
+                    scope = by_agent.get(agent)
+                    context = prepare_context(agent, scope, reports)
+                    selected_gateway = gateways.get(agent)
+                    use_model = bool(selected_gateway and agent in model_agents)
+                    if use_model:
+                        context["use_model"] = True
+                    online = bool(scope and scope.online)
+                    tools = sorted(TOOLS[agent])
+                    objective = route.query
+                    if len(route.agents) > 1:
+                        focus = {"titan": "Assess the customer problem and commercial assumptions",
+                                 "atlas": "Assess supplied costs and financial assumptions",
+                                 "oracle": "Check the available evidence and identify gaps",
+                                 "nexus": "Review the supporting evidence, disagreements and decision assumptions"}
+                        if agent in focus:
+                            objective = (focus[agent] + " for this question. " + route.query)[:8000]
+                    req = AgentRequest(parent + "-" + agent, agent, route.query, objective, context,
+                                       [] if use_model or online else ["offline"], tools,
+                                       max(.01, budget.deadline - time.monotonic()),
+                                       limits.model_calls if use_model else 0,
+                                       limits.output_tokens if use_model else 0)
+                    emit("selected", agent, objective=req.objective[:320], depends_on=[r["agent_id"] for r in reports])
+                    packet = {"request": req.wire(), "files": {k: base64.b64encode(v).decode() for k, v in
+                              (scope.files if scope else {}).items()}, "grants": {"model": selected_gateway.model if use_model else None,
+                              "online": online, "tool_calls": limits.tool_calls}}
+                    emit("context_prepared", agent, files=len(packet["files"]), online=online)
+
+                    async def frame(kind, value):
+                        budget.check()
+                        if agent in self.registry.disabled:
+                            raise TaskStop("disabled", "Specialist disabled during execution.")
+                        if kind == "tool" and isinstance(value, str) and value in tools:
+                            budget.admit("tool")
+                            emit("tool", agent, name=value)
+                            budget.check()
+                            return True
+                        if kind == "model" and use_model:
+                            emit("model_requested", agent, model=selected_gateway.model)
+                            return await budget.model(selected_gateway, value)
+                        raise TaskStop("permission_denied", "Worker requested an ungranted capability.")
+
+                    kind, value = await worker(package, packet, frame)
+                    budget.check()
+                    if kind == "error":
+                        self.registry.record(agent, value)
+                        raise TaskStop(value.lower(), agent.upper() + " reported " + value + ".")
+                    data = AgentResult.parse(value, req).data
+                    self.registry.record(agent, "AVAILABLE")
+                    data["objective"] = req.objective
+                    data["model"] = selected_gateway.model if use_model and data["usage"].get("model_calls") else None
+                    data["elapsed_ms"] = round((time.monotonic() - tick) * 1000, 1)
+                    results.append(data)
+                    from .synthesis import visual_spec
+                    try:
+                        visual = visual_spec(data)
+                    except (ValueError, KeyError, TypeError, AttributeError):
+                        visual = None
+                    proposal = None
+                    if agent == "chronos" and data["status"] == "completed":
+                        from .workflow import review_steps
+                        for calc in data["calculations"]:
+                            plan = calc.get("inputs", {}).get("host_plan")
+                            if plan:
+                                try:
+                                    review_steps(plan)
+                                    proposal = plan
+                                except (ValueError, TypeError, KeyError):
+                                    pass
+                                break
+                    emit("result", agent, status=data["status"], elapsed_ms=data["elapsed_ms"],
+                         summary=data["summary"][:400], checks=len(data["verification"]),
+                         sources=[s.get("name", s.get("id", "")) for s in data["sources"] if isinstance(s, dict)][:8],
+                         visual=visual, proposal=proposal, objective=req.objective[:1000] if proposal else None)
+            except TaskStop as exc:
+                unresolved.append({"agent": agent, "code": exc.code, "message": str(exc)})
+                emit("stopped", agent, code=exc.code)
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as exc:
+                unresolved.append({"agent": agent, "code": "invalid_response", "message": "Specialist unavailable or invalid response."})
+                emit("failed", agent, error=type(exc).__name__)
+
+        async def work():
+            review = "nexus" in route.agents and len(route.agents) > 1
+            await asyncio.gather(*(invoke(a) for a in route.agents if a != "nexus" or not review))
+            if review:
+                shareable = [r for r in results if not (by_agent.get(r["agent_id"]) and by_agent[r["agent_id"]].files)]
+                if limits.review_rounds and shareable:
+                    emit("review_requested", "nexus")
+                    await invoke("nexus", tuple(sorted(shareable, key=lambda r: route.agents.index(r["agent_id"]))))
+                else:
+                    unresolved.append({"agent": "nexus", "code": "review_unavailable", "message": "Review needs findings and an available review round."})
+
+        job = asyncio.create_task(work())
+        try:
+            while not job.done():
+                budget.check()
+                await asyncio.wait({job}, timeout=min(.05, max(.001, budget.deadline - time.monotonic())))
+            await job
+        except TaskStop as exc:
+            unresolved.append({"agent": "jarvis", "code": exc.code, "message": str(exc)})
+        finally:
+            if not job.done():
+                job.cancel()
+                await asyncio.gather(job, return_exceptions=True)
+        results.sort(key=lambda r: route.agents.index(r["agent_id"]))
+        status = "cancelled" if budget.cancel.is_set() else "partial" if unresolved else "completed"
+        if status == "completed" and any(r["status"] != "completed" for r in results):
+            status = results[0]["status"] if len(results) == 1 else "partial"
+        elapsed = round((time.monotonic() - started) * 1000, 1)
+        usage = budget.usage()
+        emit(status, elapsed_ms=elapsed, usage=usage)
+        return {"task_id": parent, "status": status, "results": results, "errors": unresolved,
+                "usage": usage, "elapsed_ms": elapsed}
+
+
+_default = None
+_lock = threading.Lock()
+
+
+def coordinator():
+    global _default
+    with _lock:
+        if _default is None:
+            _default = Coordinator()
+        return _default

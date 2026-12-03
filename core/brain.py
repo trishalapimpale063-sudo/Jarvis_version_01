@@ -323,14 +323,15 @@ class Brain:
         return answer
 
     # ── typed chat ──────────────────────────────────────────────────────────
-    def handle(self, text: str, *, source: str = "chat", speak: Optional[bool] = None) -> str:
+    def handle(self, text: str, *, source: str = "chat", speak: Optional[bool] = None,
+               specialist=None, scope=None) -> str:
         """Answer one typed message. source: 'chat' (answer streams into the chat bubble) or
         'popup' (floating box)."""
         text = (text or "").strip()
         if not text:
             return ""
         # A typed yes or no to a waiting confirmation came from a person's own keyboard, so it counts like the button.
-        if source == "chat" and confirm.pending_title() and (_CONFIRM_YES.match(text) or _CONFIRM_NO.match(text)):
+        if not specialist and source == "chat" and confirm.pending_title() and (_CONFIRM_YES.match(text) or _CONFIRM_NO.match(text)):
             accepted = bool(_CONFIRM_YES.match(text))
             title = confirm.pending_title()
             confirm.resolve(accepted)
@@ -350,8 +351,8 @@ class Brain:
             sink.status("Thinking…")
             spoken, reply, already_spoken = "", "", False
             try:
-                quick = quick_answers.answer(text)          # time, date, sums, conversions, battery, hello: no model at all
-                routed = None if quick else (route_command(text) if source == "chat" else None)
+                quick = None if specialist else quick_answers.answer(text)
+                routed = None if quick or specialist else (route_command(text) if source == "chat" else None)
                 if quick:
                     print("[Brain] instant answer (no model)")
                     reply, spoken = quick, make_spoken(quick)
@@ -377,7 +378,18 @@ class Brain:
                         if live:
                             reply, already_spoken = live, True
                 else:
-                    planned = self._run_plan(text, sink)
+                    planned = None
+                    if source == "chat" and routed is None:
+                        from core.prime.router import classify
+                        target = classify(text, desktop_checked=True)
+                        if specialist or target.agents or target.category == "clarify":
+                            import asyncio
+                            from core.prime.desktop import consult
+                            sink.status("Consulting " + ", ".join(a.upper() for a in ((specialist,) if specialist else target.agents)))
+                            planned = asyncio.run(consult(text, self._cancel, agent=specialist,
+                                                          scope=scope, desktop_checked=True))
+                    if planned is None:
+                        planned = self._run_plan(text, sink)
                     if planned is not None:
                         reply, spoken = planned, make_spoken(planned)
                     else:
@@ -400,8 +412,9 @@ class Brain:
             emo, lvl = emotion.choose(u_mood, reply)
             sink.end(reply, emo)
             self.emote(emo, lvl)
-            self._last = {"question": text, "answer": reply}
-            if not already_spoken and (speak if speak is not None else self._speak_enabled()) and self.speak_cb and reply:
+            if not scope or not scope.files:
+                self._last = {"question": text, "answer": reply}
+            if not (scope and scope.files) and not self._cancel.is_set() and not already_spoken and (speak if speak is not None else self._speak_enabled()) and self.speak_cb and reply:
                 try:
                     self.speak_cb(spoken or make_spoken(reply))
                 except Exception:

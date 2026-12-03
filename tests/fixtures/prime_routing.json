@@ -1,0 +1,265 @@
+[
+  {
+    "question": "Hello Jarvis.",
+    "category": "A",
+    "agents": []
+  },
+  {
+    "question": "Tell me a joke.",
+    "category": "A",
+    "agents": []
+  },
+  {
+    "question": "Can you write a short poem?",
+    "category": "A",
+    "agents": []
+  },
+  {
+    "question": "Thank you.",
+    "category": "A",
+    "agents": []
+  },
+  {
+    "question": "Open Calculator.",
+    "category": "B",
+    "agents": []
+  },
+  {
+    "question": "Open my browser.",
+    "category": "B",
+    "agents": []
+  },
+  {
+    "question": "Set a timer for 5 minutes.",
+    "category": "B",
+    "agents": []
+  },
+  {
+    "question": "Play my song on Spotify.",
+    "category": "B",
+    "agents": []
+  },
+  {
+    "question": "Send an email about my startup.",
+    "category": "B",
+    "agents": []
+  },
+  {
+    "question": "Mute the speakers.",
+    "category": "B",
+    "agents": []
+  },
+  {
+    "question": "Explain compound interest.",
+    "category": "C",
+    "agents": [
+      "atlas"
+    ]
+  },
+  {
+    "question": "How does inflation affect savings?",
+    "category": "C",
+    "agents": [
+      "atlas"
+    ]
+  },
+  {
+    "question": "Why does interest earn interest on savings?",
+    "category": "C",
+    "agents": [
+      "atlas"
+    ]
+  },
+  {
+    "question": "Evaluate a startup idea.",
+    "category": "C",
+    "agents": [
+      "titan"
+    ]
+  },
+  {
+    "question": "Which customers would pay for this product?",
+    "category": "C",
+    "agents": [
+      "titan"
+    ]
+  },
+  {
+    "question": "Find the reason for this Python exception.",
+    "category": "C",
+    "agents": [
+      "forge"
+    ]
+  },
+  {
+    "question": "Investigate a bug in my code.",
+    "category": "C",
+    "agents": [
+      "forge"
+    ]
+  },
+  {
+    "question": "Why does this Python function show a stack trace?",
+    "category": "C",
+    "agents": [
+      "forge"
+    ]
+  },
+  {
+    "question": "Research current AI developments.",
+    "category": "C",
+    "agents": [
+      "oracle"
+    ]
+  },
+  {
+    "question": "Find supporting evidence in published studies.",
+    "category": "C",
+    "agents": [
+      "oracle"
+    ]
+  },
+  {
+    "question": "Compare two development strategies.",
+    "category": "F",
+    "agents": [
+      "nexus"
+    ]
+  },
+  {
+    "question": "Weigh competing options and assumptions.",
+    "category": "F",
+    "agents": [
+      "nexus"
+    ]
+  },
+  {
+    "question": "Derive the equation of an ellipse.",
+    "category": "C",
+    "agents": [
+      "athena"
+    ]
+  },
+  {
+    "question": "Jarvis, explain hyperconjugation.",
+    "category": "C",
+    "agents": [
+      "athena"
+    ]
+  },
+  {
+    "question": "Analyze this CSV dataset.",
+    "category": "C",
+    "agents": [
+      "quantum"
+    ]
+  },
+  {
+    "question": "Which columns contain missing values?",
+    "category": "C",
+    "agents": [
+      "quantum"
+    ]
+  },
+  {
+    "question": "Design a modern website interface.",
+    "category": "C",
+    "agents": [
+      "muse"
+    ]
+  },
+  {
+    "question": "Suggest typography and colors for the navigation.",
+    "category": "C",
+    "agents": [
+      "muse"
+    ]
+  },
+  {
+    "question": "Review my application's permissions.",
+    "category": "G",
+    "agents": [
+      "sentinel"
+    ]
+  },
+  {
+    "question": "Audit login access controls.",
+    "category": "G",
+    "agents": [
+      "sentinel"
+    ]
+  },
+  {
+    "question": "Organize my project milestones.",
+    "category": "E",
+    "agents": [
+      "chronos"
+    ]
+  },
+  {
+    "question": "Sequence deliverables with deadlines and dependencies.",
+    "category": "E",
+    "agents": [
+      "chronos"
+    ]
+  },
+  {
+    "question": "Review this.",
+    "category": "clarify",
+    "agents": []
+  },
+  {
+    "question": "Compare these.",
+    "category": "clarify",
+    "agents": []
+  },
+  {
+    "question": "Talk to ATLAS.",
+    "category": "clarify",
+    "agents": [
+      "atlas"
+    ]
+  },
+  {
+    "question": "@forge: explain this import cycle.",
+    "category": "C",
+    "agents": [
+      "forge"
+    ]
+  },
+  {
+    "question": "Research and evaluate an AI startup opportunity.",
+    "category": "D",
+    "agents": [
+      "titan",
+      "atlas",
+      "oracle"
+    ]
+  },
+  {
+    "question": "Evaluate my AI business idea.",
+    "category": "D",
+    "agents": [
+      "titan",
+      "atlas",
+      "oracle"
+    ]
+  },
+  {
+    "question": "Research a startup opportunity and challenge assumptions.",
+    "category": "D",
+    "agents": [
+      "titan",
+      "atlas",
+      "oracle",
+      "nexus"
+    ]
+  },
+  {
+    "question": "Compare two development strategies and review application permissions.",
+    "category": "G",
+    "agents": [
+      "sentinel"
+    ]
+  }
+]

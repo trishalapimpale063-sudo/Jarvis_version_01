@@ -273,8 +273,8 @@ def _short_error(resp) -> str:
         return (resp.text or "")[:200]
 
 
-def chat(messages, params=None, st=None) -> str:
-    """POST {url}/chat/completions and return the reply text. Raises OmniRouteError."""
+def completion(messages, params=None, st=None) -> dict:
+    """One configured completion, including provider usage and structured tool replies."""
     st = st or settings()
     url = st["url"] + "/chat/completions"
     body = {"model": st["model"], "messages": messages, "stream": False}
@@ -295,7 +295,16 @@ def chat(messages, params=None, st=None) -> str:
     if r.status_code != 200:
         raise OmniRouteError(f"HTTP {r.status_code}: {_short_error(r)}", r.status_code)
     try:
-        content = r.json()["choices"][0]["message"]["content"]
+        return r.json()
+    except ValueError as exc:
+        raise OmniRouteError("unexpected reply format") from exc
+
+
+def chat(messages, params=None, st=None) -> str:
+    """Return the text of a configured OmniRoute completion."""
+    raw = completion(messages, params, st)
+    try:
+        content = raw["choices"][0]["message"]["content"]
     except Exception:
         raise OmniRouteError("unexpected reply format")
     if isinstance(content, list):                    # content parts -> text

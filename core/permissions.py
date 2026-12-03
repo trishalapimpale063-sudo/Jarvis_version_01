@@ -21,6 +21,8 @@ class Level(enum.IntEnum):
 
 
 _TOOL_LEVEL = {
+    "consult_specialists": 1,  # voice transcript only, local analytical grants
+    "prime_review": 1,  # task-local callback for an approved analytical plan
     # Level 1
     "system_status": 1, "screen_process": 1, "observe_screen": 1, "recall_memory": 1, "web_search": 1, "weather_report": 1,
     "flight_finder": 1, "search_files": 1, "open_found_file": 1, "find_file": 1, "find_folder": 1, "open_file": 1, "open_app": 1,

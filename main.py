@@ -247,6 +247,11 @@ TOOL_DECLARATIONS = [
     # tools live in their own action file and are auto-discovered by
     # core.action_loader (see JarvisLive.__init__).
     {
+        "name": "consult_specialists",
+        "description": "Use for an academic, financial, business, engineering, research, design, strategy, data analysis, defensive security or workflow question. JARVIS selects specialists from this turn's microphone transcript. Read the returned answer to the user.",
+        "parameters": {"type": "OBJECT", "properties": {}},
+    },
+    {
         "name": "system_status",
         "description": (
             "Returns real-time system metrics: CPU usage, RAM, GPU load, CPU temperature, "
@@ -937,7 +942,7 @@ class JarvisLive:
         manual = self._dashboard.get_manual_url()
         return url, key, f"{url}/auto-login?key={key}", manual
 
-    def _on_text_command(self, text: str):
+    def _on_text_command(self, text: str, *, specialist=None, scope=None):
         """Typed chat goes to the TEXT BRAIN (DeepSeek / OpenAI / Gemini, with every tool): the answer streams into the
         chat as formatted text and a short version is spoken. It works even while the voice link is reconnecting."""
         text = (text or "").strip()
@@ -947,7 +952,10 @@ class JarvisLive:
             self.interrupt("user_text_command")           # stop talking when the user types
         except Exception:
             pass
-        self._brain.handle(text, source="chat")
+        if specialist:
+            self._brain.handle(text, source="chat", specialist=specialist, scope=scope)
+        else:
+            self._brain.handle(text, source="chat")
 
     def _user_title(self) -> str:
         try:
@@ -1175,6 +1183,8 @@ class JarvisLive:
 
     def _stop_from_hud(self, task_id):
         self._brain.cancel()
+        if getattr(self, "_prime_voice_cancel", None):
+            self._prime_voice_cancel.set()
         if task_id:
             from core.task_engine import get_task_engine
             # This only addresses a run the HUD reported as current.
@@ -1225,6 +1235,9 @@ class JarvisLive:
         and logs the exact event cause for transparent diagnostics.
         """
         now = time.monotonic()
+        if getattr(self, "_prime_voice_cancel", None):
+            self._prime_voice_cancel.set()
+        self._prime_voice_question = ""
         # Cooldown guard: deduplicate calls within 300ms to avoid log spam & race conditions
         if (now - getattr(self, "_last_interrupted_time", 0.0)) < 0.300:
             return
@@ -1481,6 +1494,28 @@ class JarvisLive:
                 self.ui.set_state("LISTENING")
             self._pipeline_stage("11", "TOOL_EXECUTION_COMPLETED", f"name={name} held=teach_mode")
             return types.FunctionResponse(id=fc.id, name=name, response={"result": _held})
+
+        if name == "consult_specialists":
+            from core.prime.desktop import consult
+            question = getattr(self, "_prime_voice_question", "")
+            self._prime_voice_question = ""
+            reply = None
+            if question and not args and not self.ui.muted:
+                cancel = threading.Event()
+                self._prime_voice_cancel = cancel
+                try:
+                    reply = await consult(question, cancel)
+                    if reply and not cancel.is_set():
+                        sink = self._brain.sink("popup", title="Specialist answer", question=question[:500])
+                        sink.begin()
+                        sink.end(reply)
+                finally:
+                    cancel.set()
+                    self._prime_voice_cancel = None
+            from core.brain import make_spoken
+            return types.FunctionResponse(id=fc.id, name=name, response={
+                "result": make_spoken(reply) if reply else "No specialist objective was identified in the current transcript.",
+                "silent": True})
 
         if name == "save_memory":
             category = args.get("category", "notes")
@@ -2387,6 +2422,7 @@ class JarvisLive:
                             in_buf.append(txt)
                             self._last_user_speech = time.monotonic()
                             current_speech = " ".join(in_buf).strip()
+                            self._prime_voice_question = current_speech[:8000]
                             mood, strength = _emotion.detect_user_mood(current_speech)
                             if mood != (self._voice_mood or "neutral"):
                                 self._brain.emote(_emotion.react_to_user(mood), 0.5 + 0.4 * strength)
@@ -2408,6 +2444,7 @@ class JarvisLive:
                             in_buf.clear()
 
                     if sc.turn_complete:
+                        self._prime_voice_question = ""
                         if self._turn_done_event:
                             self._turn_done_event.set()
                         audio_chunks_this_turn = 0

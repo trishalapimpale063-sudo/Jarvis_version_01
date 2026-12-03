@@ -62,6 +62,7 @@ class Budget:
     """All mutations happen on the parent event loop, ahead of the operation."""
     def __init__(self, limits, cancel):
         self.limits, self.cancel = limits, cancel
+        self.slots = asyncio.Semaphore(limits.concurrent)
         self.deadline = time.monotonic() + limits.seconds
         self.calls = self.tools = self.activations = 0
         self.inputs = self.outputs = 0
@@ -131,7 +132,8 @@ def child_env():
 async def worker(package, packet, on_frame):
     with tempfile.TemporaryDirectory(prefix="jarvis-prime-") as scratch:
         process = await asyncio.create_subprocess_exec(
-            str(package.python), "-I", "-S", "-B", "-u", str(WORKER), str(package.directory), package.manifest.agent_id,
+            str(package.python), "-I", "-S", "-B", "-X", "pycache_prefix=" + scratch, "-u",
+            str(WORKER), str(package.directory), package.manifest.agent_id,
             cwd=scratch, env=child_env(), limit=FRAME, stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), start_new_session=os.name != "nt")
@@ -228,8 +230,8 @@ class Coordinator:
                 raise ValueError("Use one local snapshot or one authorized public research objective")
             for name, blob in scope.files.items():
                 snapshot(scope.agent_id, name, blob)
-        limits = limits or Limits()
-        budget = _budget or Budget(limits, cancel or threading.Event())
+        budget = _budget or Budget(limits or Limits(), cancel or threading.Event())
+        limits = budget.limits
         model_agents = set(model_agents if model_agents is not None else route.agents)
         gateways = gateway if isinstance(gateway, dict) else dict.fromkeys(model_agents, gateway)
         if any(s.files and gateways.get(s.agent_id) for s in scopes):
@@ -239,14 +241,13 @@ class Coordinator:
         emit = lambda stage, agent="", **kw: self.activity.add(parent, stage, agent, **kw)
         emit("received")
         emit("classified", category=route.category, agents=list(route.agents))
-        semaphore = asyncio.Semaphore(limits.concurrent)
         results = []
         unresolved = []
 
         async def invoke(agent, reports=()):
             tick = time.monotonic()
             try:
-                async with semaphore:
+                async with budget.slots:
                     budget.check()
                     if not limits.depth:
                         raise TaskStop("budget", "Specialist depth allowance is zero.")
@@ -298,7 +299,12 @@ class Coordinator:
                             return True
                         if kind == "model" and use_model:
                             emit("model_requested", agent, model=selected_gateway.model)
-                            return await budget.model(selected_gateway, value)
+                            call_start = time.monotonic()
+                            reply = await budget.model(selected_gateway, value)
+                            emit("model_result", agent, model=selected_gateway.model,
+                                 elapsed_ms=round((time.monotonic() - call_start) * 1000, 1),
+                                 input_tokens=reply.get("input_tokens"), output_tokens=reply.get("output_tokens"))
+                            return reply
                         raise TaskStop("permission_denied", "Worker requested an ungranted capability.")
 
                     kind, value = await worker(package, packet, frame)

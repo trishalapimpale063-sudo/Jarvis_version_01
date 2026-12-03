@@ -8,7 +8,7 @@ from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QLabel, QListWidget,
                              QPlainTextEdit, QPushButton, QSplitter, QVBoxLayout, QWidget)
 
-from core.prime.gateway import LocalGateway
+from core.prime.gateway import AutoLocalGateway, LocalGateway
 from core.prime.registry import VERSIONS
 from core.prime.runtime import FILE_TYPES, coordinator, snapshot
 from core.prime.sdk import AgentContext
@@ -146,9 +146,11 @@ class AgentCenter(QDialog):
         self.chat.setText("Chat with " + agent.upper())
         self.models.clear()
         self.models.addItem("Deterministic tools", "")
+        self.models.addItem("Automatic local selection", AutoLocalGateway.assignment)
         assigned = self.host.registry.local_models.get(agent, "")
         for model in dict.fromkeys([*self.model_ids, *([assigned] if assigned else [])]):
-            self.models.addItem(model, model)
+            if model != AutoLocalGateway.assignment:
+                self.models.addItem(model, model)
         self.models.setCurrentIndex(max(0, self.models.findData(assigned)))
         self.refresh_activity()
 

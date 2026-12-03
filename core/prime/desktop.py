@@ -1,5 +1,5 @@
 """Adapter for an original typed question or this turn's microphone transcript."""
-from .gateway import LocalGateway
+from .gateway import AutoLocalGateway, LocalGateway
 from .router import EXPLICIT, Route, classify
 from .runtime import coordinator
 from .sdk import Limits
@@ -20,7 +20,7 @@ async def consult(text, cancel, *, agent=None, scope=None, desktop_checked=False
     for name in route.agents:
         model = host.registry.local_models.get(name)
         if model and not (scope and scope.files):
-            gateways[name] = LocalGateway(model)
+            gateways[name] = AutoLocalGateway(route.query, name) if model == AutoLocalGateway.assignment else LocalGateway(model)
     result = await host.run(route, scopes=[scope] if scope else (), limits=Limits(model_calls=2 if gateways else 0),
                             cancel=cancel, gateway=gateways)
     return answer(result)

@@ -4,7 +4,7 @@ import asyncio
 import json
 from pathlib import Path
 import sys
-from .gateway import DesktopGateway, FixtureGateway, LocalGateway, OmniGateway
+from .gateway import AutoLocalGateway, DesktopGateway, FixtureGateway, LocalGateway, OmniGateway
 from .registry import VERSIONS
 from .router import Route, classify
 from .runtime import Coordinator, snapshot
@@ -31,6 +31,7 @@ def main(argv=None):
     models = ask.add_mutually_exclusive_group()
     models.add_argument("--model", help="Exact deployment ID for the selected provider")
     models.add_argument("--local-model", help="Installed model served on the loopback Ollama endpoint")
+    models.add_argument("--auto-local", action="store_true", help="Select an installed local model by task and advertised capabilities")
     models.add_argument("--mock-reply", type=Path, help="Replay one ModelReply JSON file for diagnostics")
     ask.add_argument("--provider", choices=("omniroute", "openai", "deepseek"), default="omniroute")
     ask.add_argument("--input-price", type=float, help="Authorized USD per million input tokens")
@@ -67,6 +68,8 @@ def main(argv=None):
     gateway = None
     if args.mock_reply:
         gateway = FixtureGateway(json.loads(args.mock_reply.read_text(encoding="utf-8")))
+    elif args.auto_local:
+        gateway = {name: AutoLocalGateway(selected.query, name) for name in selected.agents}
     elif args.local_model:
         if args.model or args.local_model not in LocalGateway.installed():
             parser.error("Select one installed local model")

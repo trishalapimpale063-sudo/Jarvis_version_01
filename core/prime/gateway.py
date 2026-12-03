@@ -1,6 +1,7 @@
 """Caller-authorized model access through the desktop's existing OmniRoute connection."""
 import asyncio
 import math
+import time
 from urllib.parse import urlsplit
 
 from .sdk import TaskStop
@@ -33,7 +34,7 @@ class OmniGateway:
     async def complete(self, request, timeout):
         from core import omniroute
         settings = self.settings()
-        settings.update(timeout=max(0.1, min(timeout, settings["timeout"])), model=self.model)
+        settings.update(timeout=max(0.1, min(timeout, settings["timeout"])), model=self.model, allow_redirects=False)
         params = {self.output_parameter(): request["max_tokens"]}
         if request.get("tools"):
             # The specialist decodes and validates the function arguments as data.
@@ -72,15 +73,63 @@ class LocalGateway(OmniGateway):
         return await super().complete(request, timeout)
 
     @staticmethod
-    def installed():
+    def catalog():
         import requests
         with requests.Session() as client:
             client.trust_env = False
             response = client.get("http://127.0.0.1:11434/api/tags", timeout=(1, 2), allow_redirects=False)
             response.raise_for_status()
-            return sorted(row["name"] for row in response.json()["models"]
-                          if not row.get("remote_model") and not row.get("remote_host")
-                          and "cloud" not in row["name"].casefold())
+            return [row for row in response.json()["models"] if not row.get("remote_model")
+                    and not row.get("remote_host") and "cloud" not in row["name"].casefold()]
+
+    @classmethod
+    def installed(cls):
+        return sorted(row["name"] for row in cls.catalog())
+
+
+class AutoLocalGateway(LocalGateway):
+    """Select a compatible installed local model before submitting the first request."""
+    assignment = "@automatic-local"
+
+    def __init__(self, objective, agent):
+        super().__init__(self.assignment)
+        from core.brain import looks_hard
+        self.prefer_reasoning = looks_hard(objective) or agent in {"forge", "nexus"}
+
+    def select(self, tools, deadline):
+        import requests
+        rows = sorted(self.catalog(), key=lambda row: (row.get("size", 0), row["name"]))
+        fallback = None
+        with requests.Session() as client:
+            client.trust_env = False
+            for row in rows[:12]:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                try:
+                    response = client.post("http://127.0.0.1:11434/api/show", json={"model": row["name"]},
+                                           timeout=(1, min(2, remaining)), allow_redirects=False)
+                    response.raise_for_status()
+                    caps = response.json().get("capabilities") or []
+                except (requests.RequestException, ValueError):
+                    continue
+                if "completion" not in caps or (tools and "tools" not in caps):
+                    continue
+                if not self.prefer_reasoning or "thinking" in caps:
+                    return row["name"]
+                fallback = fallback or row["name"]
+        return fallback
+
+    async def complete(self, request, timeout):
+        deadline = time.monotonic() + timeout
+        try:
+            selected = await asyncio.to_thread(self.select, bool(request.get("tools")), deadline)
+        except (OSError, ValueError, KeyError):
+            selected = None
+        if not selected or time.monotonic() >= deadline:
+            raise TaskStop("provider_unavailable", "No compatible local model was available within the deadline.")
+        self.model = selected
+        return await OmniGateway.complete(self, request, deadline - time.monotonic())
 
 
 class DesktopGateway(OmniGateway):

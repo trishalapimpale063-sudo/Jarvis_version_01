@@ -11,10 +11,12 @@ Nothing here installs packages.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -180,9 +182,15 @@ def run_tests(root: Path, requested: str = "", timeout: int = 180) -> dict:
         with _lock:
             _authorized.add(key)
     try:
-        if cmd[0] == "npm":
-            cmd = [shutil.which("npm") or "npm", *cmd[1:]]
-        r = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+        with tempfile.TemporaryDirectory(prefix="jarvis-test-cache-") as cache:
+            env = None
+            if cmd[0] == sys.executable:
+                # A same-size edit within one second can match an old timestamp-based .pyc.
+                env = {**os.environ, "PYTHONPYCACHEPREFIX": cache, "PYTHONDONTWRITEBYTECODE": "1"}
+            elif cmd[0] == "npm":
+                cmd = [shutil.which("npm") or "npm", *cmd[1:]]
+            r = subprocess.run(cmd, cwd=str(root), env=env, capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=timeout)
     except subprocess.TimeoutExpired:
         return {"ok": False, "ran": True, "text": f"The tests did not finish within {timeout} seconds."}
     except FileNotFoundError as e:

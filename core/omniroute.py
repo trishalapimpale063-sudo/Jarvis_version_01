@@ -283,7 +283,8 @@ def completion(messages, params=None, st=None) -> dict:
     sess = requests.Session()
     sess.trust_env = not _is_local(url)             # never send localhost traffic through a system proxy
     try:
-        r = sess.post(url, headers=headers, json=body, timeout=(3.05, st["timeout"]))
+        r = sess.post(url, headers=headers, json=body, timeout=(3.05, st["timeout"]),
+                      allow_redirects=st.get("allow_redirects", True))
     except requests.ConnectionError:
         raise OmniRouteError("cannot connect - is `omniroute` running?")
     except requests.Timeout:

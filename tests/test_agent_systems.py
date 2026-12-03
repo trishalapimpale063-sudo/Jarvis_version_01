@@ -407,6 +407,21 @@ def test_edit_that_breaks_tests_is_taken_back(project):
     assert "put back" in out and "return a + b" in (root / "calc.py").read_text(encoding="utf-8")
 
 
+def test_verification_reads_equal_size_source_with_stale_bytecode(project):
+    import os
+    import py_compile
+
+    root, cw = project
+    source = root / "calc.py"
+    stamp = source.stat().st_mtime_ns
+    py_compile.compile(str(source), doraise=True, invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP)
+    source.write_text(source.read_text(encoding="utf-8").replace("a + b", "a - b"), encoding="utf-8")
+    os.utime(source, ns=(stamp, stamp))
+
+    result = cw.run_tests(root.resolve())
+    assert result["ran"] and not result["ok"] and result["tally"]["failed"] == 1
+
+
 @pytest.mark.parametrize("edit,word", [({"path": "..\\..\\evil.py", "old": "", "new": "x"}, "outside"), ({"path": "calc.py", "old": "not there", "new": "x"}, "0 times"), ({"path": "calc.py", "old": "", "new": "x"}, "already exists"), ({"path": "nope.py", "old": "x", "new": "y"}, "not found")])
 def test_unsafe_edits_are_refused_untouched(project, edit, word):
     root, cw = project

@@ -30,6 +30,13 @@ class Gateway:
         return self.reply_class(**exchange("model", dataclasses.asdict(request)))
 
 
+class DesignOutput:
+    def artifact(self, project, extension, content):
+        if extension != "html" or len(content) > 350000:
+            raise ValueError("Only a bounded local interface preview is authorized")
+        return exchange("html", content.decode("utf-8"))
+
+
 def check_dependencies(root):
     project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     dependencies = ["Python" + project["requires-python"], *project["dependencies"]]
@@ -114,6 +121,16 @@ async def main():
         for filename, blob in files.items():
             (scope / filename).write_bytes(blob)
         args["workspace"] = str(scope)
+    if name == "sentinel":
+        args["specialist_tools"] = {key:frozenset(names) for key,names in grants.get("specialist_tools",{}).items()}
+    if name == "muse" and grants.get("design_export"):
+        args.update(artifact_store=DesignOutput(), project=req["task_id"],
+                    permissions=frozenset(permissions | {"artifact_write"}))
+    if name == "quantum" and grants.get("baseline") and files:
+        resource = importlib.import_module("quantum.schemas").ResourceBudget
+        args.update(permissions=frozenset(permissions | {"model_training"}),
+                    budget=resource(max_workers=1,max_train_seconds=30,max_rows=5000,max_columns=40,
+                                    max_candidates=2,max_search_iterations=0))
     if name == "oracle":
         args.update(max_tool_calls=grants["tool_calls"], search_limit=3, document_limit=4,
                     allow_query_export=grants["online"] or bool(grants["model"]))

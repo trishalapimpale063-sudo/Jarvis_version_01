@@ -940,7 +940,8 @@ def test_service_runs_gestures_in_preview_without_touching_the_mouse(monkeypatch
 
 def test_stopping_mid_drag_releases_the_button(monkeypatch):
     svc, cam, _t = make_service([hand(**POINT)] * 6 + [hand(**PINCH)] * 3
-                                + [hand(cx=0.3 + 0.0002 * i, **PINCH) for i in range(2000)], monkeypatch)
+                                + [hand(cx=0.3 + 0.0002 * i, **PINCH) for i in range(2000)], monkeypatch,
+                                store={"air_cursor": {"easy": False}})
     svc.start(preview=True)
     assert wait_for(lambda: svc.controller.dragging, 4.0)
     svc.stop()

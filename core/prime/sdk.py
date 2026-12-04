@@ -125,6 +125,7 @@ class AgentContext:
     agent_id: str
     files: dict[str, bytes] = field(default_factory=dict)
     online: bool = False
+    local_inference: bool = False
 
 
 class ModelGateway(Protocol):

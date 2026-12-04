@@ -34,7 +34,7 @@ def prepare_workspace():
     # Copy application sources and test fixtures, never account data or history.
     for folder in ("core", "actions", "integrations", "memory", "dashboard", "anywhere", "ultimate", "plugins", "tools", "tests"):
         for src in (ROOT / folder).rglob("*"):
-            if src.is_file() and "__pycache__" not in src.parts and (
+            if src.is_file() and "__pycache__" not in src.parts and "prime-projects" not in src.parts and (
                 src.suffix in (".py", ".txt", ".html", ".css", ".js", ".webmanifest", ".svg", ".png")
                 or (folder == "tests" and "fixtures" in src.parts)):
                 dst = sandbox / src.relative_to(ROOT)

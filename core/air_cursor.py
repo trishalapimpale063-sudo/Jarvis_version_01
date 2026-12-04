@@ -35,6 +35,7 @@ from core.gesture_engine import GestureConfig, GestureEngine
 _WIN = platform.system() == "Windows"
 
 DEFAULTS = {
+    "easy": True, "reverse_scroll": False, "monitor": "",
     "region": [0.18, 0.15, 0.82, 0.70], "sensitivity": 1.0, "speed": 1.0, "smoothing": 0.5,
     "pinch_on": 0.23, "pinch_off": 0.29, "click_max": 1.0, "double_window": 0.6,
     "right_gesture": "thumb_middle", "active_hand": "any", "pause_hold": 0.8, "scroll_gain": 9.0,
@@ -105,6 +106,10 @@ def clean(s: dict) -> dict:
     except Exception:
         out["region"] = list(DEFAULTS["region"])
     out["palm_pause"] = bool(out.get("palm_pause", False))
+    out["easy"] = bool(out["easy"])
+    out["reverse_scroll"] = bool(out["reverse_scroll"])
+    if not isinstance(out["monitor"], str) or len(out["monitor"]) > 80:
+        out["monitor"] = ""
     if out.get("pointer_mode") not in ("relative", "absolute"):
         out["pointer_mode"] = "relative"
     if out.get("steer") not in ("finger", "hand"):
@@ -191,7 +196,7 @@ class AirCursor:
     # ── configuration ────────────────────────────────────────────────────────
     def _gesture_cfg(self) -> GestureConfig:
         s = self.settings
-        return GestureConfig(pinch_on=s["pinch_on"], pinch_off=s["pinch_off"], click_max=s["click_max"],
+        return GestureConfig(easy=s["easy"], reverse_scroll=s["reverse_scroll"], pinch_on=s["pinch_on"], pinch_off=s["pinch_off"], click_max=s["click_max"],
                              double_window=s["double_window"], right_gesture=s["right_gesture"],
                              active_hand=s["active_hand"], pause_hold=s["pause_hold"], scroll_gain=s["scroll_gain"],
                              palm_pause=bool(s["palm_pause"]), steer=self._steer())
@@ -199,7 +204,7 @@ class AirCursor:
     def _cursor_cfg(self) -> CursorConfig:
         s = self.settings
         return CursorConfig(region=tuple(s["region"]), sensitivity=s["sensitivity"], speed=s["speed"], smoothing=s["smoothing"],
-                            mode=s["pointer_mode"], steer=self._steer())
+                            mode=s["pointer_mode"], steer=self._steer(), monitor=s["monitor"])
 
     def _steer(self) -> str:
         """Finger steering is a touchpad-style (relative) mode; direct mode always uses the hand's position."""
@@ -220,15 +225,20 @@ class AirCursor:
         with self._lock:
             self.settings = save_settings(changes)
             paused = self.engine.paused
+            if self.engine.cfg.easy != self.settings["easy"]:
+                self.controller.release()
+                self.engine.reset()
             self.engine.cfg = self._gesture_cfg()
             self.engine.left.on, self.engine.left.off = self.engine.cfg.pinch_on, self.engine.cfg.pinch_off
             self.engine.right.on, self.engine.right.off = self.engine.cfg.pinch_on, self.engine.cfg.pinch_off
             self.engine.paused = paused
             mode_changed = (self.controller.cfg.mode != self.settings["pointer_mode"]
+                            or self.controller.cfg.monitor != self.settings["monitor"]
                             or self.controller.cfg.steer != self._steer())
             self.controller.cfg = self._cursor_cfg()
             self.controller.apply_smoothing()
             if mode_changed:
+                self.controller._screen_checked = 0
                 self.controller.reset_motion()
         self._emit_status()
         return self.settings

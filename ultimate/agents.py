@@ -4,13 +4,14 @@ import json
 from pathlib import Path
 import threading
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import Qt, QTimer, QUrl, pyqtSignal
+from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QLabel, QListWidget,
                              QPlainTextEdit, QPushButton, QSplitter, QVBoxLayout, QWidget)
 
 from core.prime.gateway import AutoLocalGateway, LocalGateway
 from core.prime.registry import VERSIONS
-from core.prime.runtime import FILE_TYPES, coordinator, snapshot
+from core.prime.runtime import FILE_TYPES, coordinator, snapshots
 from core.prime.sdk import AgentContext
 from .panel import STYLE, plain
 
@@ -102,6 +103,20 @@ class AgentCenter(QDialog):
         self.message = plain()
         self.message.setWordWrap(True)
         root.addWidget(self.message)
+        root.addWidget(plain("Projects"))
+        self.projects_box = QComboBox()
+        self.projects_box.setAccessibleName("Background projects")
+        root.addWidget(self.projects_box)
+        row = QHBoxLayout()
+        for label, handler in (("Task details",self.project_details),("Open deliverable", self.open_project),("Open chart",self.project_chart), ("Save a copy", self.copy_project), ("Cancel project", self.cancel_project),
+                               ("Resume interrupted project", self.resume_project)):
+            button = QPushButton(label)
+            button.clicked.connect(handler)
+            row.addWidget(button)
+        root.addLayout(row)
+        self.project_timer = QTimer(self)
+        self.project_timer.setInterval(1200)
+        self.project_timer.timeout.connect(self.refresh_projects)
         self.activity.connect(self.event_received)
         self.checked.connect(self.health_received)
         self.models_ready.connect(self.models_received)
@@ -118,8 +133,11 @@ class AgentCenter(QDialog):
         with self.host.activity.lock:
             self.host.activity.listeners.add(self.activity.emit)
         self.refresh()
+        self.refresh_projects()
+        self.project_timer.start()
 
     def hideEvent(self, event):
+        self.project_timer.stop()
         with self.host.activity.lock:
             self.host.activity.listeners.discard(self.activity.emit)
         super().hideEvent(event)
@@ -129,6 +147,89 @@ class AgentCenter(QDialog):
         self.online.setChecked(False)
         self.message.clear()
         self.refresh()
+
+    def refresh_projects(self):
+        from core.prime.projects import projects
+        rows = projects().list()[:50]
+        selected = self.projects_box.currentData()
+        self.projects_box.clear()
+        for row in rows:
+            self.projects_box.addItem(f"{row['status']} · {row['objective'][:65]} · {row['id']}", row["id"])
+        self.projects_box.setCurrentIndex(max(0, self.projects_box.findData(selected)))
+
+    def project_details(self):
+        from core.prime.projects import projects
+        key = self.projects_box.currentData()
+        if key:
+            self.log.setPlainText(projects().describe(key))
+
+    def project_chart(self):
+        from core.prime.projects import projects
+        from core.prime.artifacts import checked
+        from .visuals import VisualHub
+        key=self.projects_box.currentData()
+        if key:
+            service=projects()
+            with service.lock:
+                receipt=service.rows[key]["artifacts"].get("chart.json")
+                folder=service.root/key
+                if receipt and checked(folder,receipt):
+                    raw=(folder/"chart.json").read_text(encoding="utf-8")
+                else:
+                    self.message.setText("This project has no verified chart yet.")
+                    return
+            self.panel.dialog("visuals",VisualHub).generated_result(raw,"local")
+
+    def open_project(self):
+        from core.prime.projects import projects
+        from core.prime.artifacts import checked
+        key = self.projects_box.currentData()
+        if key:
+            service = projects()
+            folder = service.root / key
+            with service.lock:
+                outputs = dict(service.rows[key]["artifacts"])
+            for name in ("interface.html", "report.md"):
+                if name in outputs and checked(folder, outputs[name]):
+                    QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder/name)))
+                    return
+            self.message.setText("This project has no verified deliverable yet.")
+
+    def cancel_project(self):
+        from core.prime.projects import projects
+        if self.projects_box.currentData():
+            projects().cancel(self.projects_box.currentData())
+            self.refresh_projects()
+
+    def copy_project(self):
+        from PyQt6.QtWidgets import QMessageBox
+        from core.prime.projects import projects
+        key = self.projects_box.currentData()
+        if not key:
+            return
+        service = projects()
+        names = service.rows[key]["artifacts"]
+        name = next((n for n in ("interface.html","report.md") if n in names), None)
+        if not name:
+            self.message.setText("No verified deliverable yet.")
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "Save project deliverable", name)
+        if path:
+            try:
+                request = service.request_copy(key, name, path)
+                choice = QMessageBox.question(self, "Approve local copy", f"Copy {name} from task {key} to {path}?")
+                service.resolve_copy(key, request["nonce"], choice == QMessageBox.StandardButton.Yes)
+            except (ValueError, OSError) as exc:
+                self.message.setText(str(exc))
+
+    def resume_project(self):
+        from core.prime.projects import projects
+        if self.projects_box.currentData():
+            try:
+                projects().resume(self.projects_box.currentData())
+            except (ValueError, OSError) as exc:
+                self.message.setText(str(exc))
+            self.refresh_projects()
 
     def refresh(self):
         agent = self.agent
@@ -222,16 +323,21 @@ class AgentCenter(QDialog):
         self.refresh()
 
     def select_file(self):
-        filename, _ = QFileDialog.getOpenFileName(self, "Share with " + self.agent.upper(), "",
+        filenames, _ = QFileDialog.getOpenFileNames(self, "Share with " + self.agent.upper(), "",
                       "Supported files (" + " ".join("*" + s for s in sorted(FILE_TYPES[self.agent])) + ")")
-        if not filename:
+        if not filenames:
             return
         try:
-            path = Path(filename)
-            with path.open("rb") as stream:
-                self.file_scope = snapshot(self.agent, path.name, stream.read(240001))
+            items = []
+            if len(filenames)>12:
+                raise ValueError("Select up to twelve files.")
+            for filename in filenames:
+                path = Path(filename)
+                with path.open("rb") as stream:
+                    items.append((path.name, stream.read(240001)))
+            self.file_scope = snapshots(self.agent, items)
             self.online.setChecked(False)
-            self.message.setText(path.name + " selected for one local message.")
+            self.message.setText(f"{len(items)} file(s) selected for the next local message.")
         except (OSError, ValueError) as exc:
             self.file_scope = None
             self.message.setText(str(exc))

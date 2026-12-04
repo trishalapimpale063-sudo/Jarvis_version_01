@@ -49,8 +49,13 @@ class OmniGateway:
             return {"content": message.get("content") or "", "tool_calls": message.get("tool_calls") or [],
                     "input_tokens": usage.get("prompt_tokens"), "output_tokens": usage.get("completion_tokens")}
         except Exception as exc:
-            code = "rate_limited" if getattr(exc, "status", None) == 429 else "provider_unavailable"
-            raise TaskStop(code, "The selected model could not complete the structured request.") from None
+            status = getattr(exc, "status", None)
+            reason = {401: "credentials were rejected", 403: "access was refused", 404: "the deployment was not found",
+                      429: "the provider rate limit was reached", 400: "the request format was refused"}.get(status)
+            reason = reason or ("the reply did not contain a usable completion" if isinstance(exc, (KeyError, TypeError, IndexError))
+                                else "the connection or completion failed")
+            raise TaskStop("rate_limited" if status == 429 else "provider_unavailable",
+                           f"{self.model}: {reason}. Check the configured model or choose deterministic tools.") from None
 
 
 class LocalGateway(OmniGateway):
@@ -63,6 +68,15 @@ class LocalGateway(OmniGateway):
     def settings(self):
         return {"url": "http://127.0.0.1:11434/v1", "model": self.model, "api_key": "", "timeout": 45}
 
+    @staticmethod
+    def response_request(request):
+        # Workers accept a JSON content reply for single schema-shaped result functions.
+        # Ask Ollama to constrain decoding at generation time. A genuine choice of tools stays intact.
+        tools = request.get("tools") or ()
+        if len(tools)==1 and tools[0].get("function",{}).get("parameters")==request.get("schema") and request.get("schema"):
+            return {**request,"tools":[]}
+        return request
+
     async def complete(self, request, timeout):
         try:
             installed = await asyncio.to_thread(self.installed)
@@ -70,7 +84,7 @@ class LocalGateway(OmniGateway):
             installed = []
         if self.model not in installed:
             raise TaskStop("provider_unavailable", "The configured local model is unavailable.")
-        return await super().complete(request, timeout)
+        return await super().complete(self.response_request(request), timeout)
 
     @staticmethod
     def catalog():
@@ -122,6 +136,7 @@ class AutoLocalGateway(LocalGateway):
 
     async def complete(self, request, timeout):
         deadline = time.monotonic() + timeout
+        request = self.response_request(request)
         try:
             selected = await asyncio.to_thread(self.select, bool(request.get("tools")), deadline)
         except (OSError, ValueError, KeyError):

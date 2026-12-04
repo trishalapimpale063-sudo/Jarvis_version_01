@@ -37,6 +37,8 @@ ASPECT = 640 / 480          # camera frames are 4:3; x and y are each 0..1, so x
 
 @dataclass
 class GestureConfig:
+    easy: bool = False
+    reverse_scroll: bool = False
     pinch_on: float = 0.23            # thumb-tip to fingertip in the picture, in hand sizes, to count as pinched
     pinch_off: float = 0.29           # ... and to count as released (hysteresis). From the recording of 15 Nov 2026: a closed
                                       # pinch 0.07-0.22, the quick re-open between the two pinches of a double click only
@@ -79,8 +81,8 @@ class Event:
     t: float = 0.0                    # hold: when thumb and index started to come together (the pointer goes back to there)
 
 
-def _d(a, b) -> float:
-    return math.hypot((a[0] - b[0]) * ASPECT, a[1] - b[1])
+def _d(a, b, aspect=ASPECT) -> float:
+    return math.hypot((a[0] - b[0]) * aspect, a[1] - b[1])
 
 
 @dataclass
@@ -183,9 +185,10 @@ def _dist3(a, b) -> float:
 
 def features(hand: Hand) -> Features:
     p = hand.landmarks
-    size = max(1e-6, _d(p[WRIST], p[MIDDLE_MCP]))                       # in the picture: how near the hand is
+    aspect = hand.aspect
+    size = max(1e-6, _d(p[WRIST], p[MIDDLE_MCP], aspect))
     # The 3D shape; without world landmarks (synthetic test hands) the picture itself, corrected for the 4:3 frame.
-    w = hand.world if hand.world else [(x * ASPECT, y, 0.0) for x, y, _z in p]
+    w = hand.world if hand.world else [(x * aspect, y, 0.0) for x, y, _z in p]
     wsize = max(1e-9, _dist3(w[WRIST], w[MIDDLE_MCP]))
     bends = {name: _bend(w, chain) for name, chain in _CHAINS.items()}
     thumb_bend = _angle(_sub(w[2], w[1]), _sub(w[4], w[3]))
@@ -196,8 +199,8 @@ def features(hand: Hand) -> Features:
         ring=bends["ring"] < STRAIGHT_MAX, pinky=bends["pinky"] < STRAIGHT_MAX, thumb=thumb_bend < THUMB_OUT_MAX,
         # Pinch gaps are measured in the picture: on the real test the picture separated closed from open fingers by a
         # factor of ten, while MediaPipe's 3D estimate of a touching pinch wandered between 0.3 and 0.6 hand sizes.
-        pinch_index=_d(p[THUMB_TIP], p[INDEX_TIP]) / size, pinch_middle=_d(p[THUMB_TIP], p[MIDDLE_TIP]) / size,
-        pinch_ring=_d(p[THUMB_TIP], p[RING_TIP]) / size,
+        pinch_index=_d(p[THUMB_TIP], p[INDEX_TIP], aspect) / size, pinch_middle=_d(p[THUMB_TIP], p[MIDDLE_TIP], aspect) / size,
+        pinch_ring=_d(p[THUMB_TIP], p[RING_TIP], aspect) / size,
         gap3=(_dist3(w[THUMB_TIP], w[INDEX_TIP]) / wsize, _dist3(w[THUMB_TIP], w[MIDDLE_TIP]) / wsize,
               _dist3(w[THUMB_TIP], w[RING_TIP]) / wsize),
         tip=(p[INDEX_TIP][0], p[INDEX_TIP][1]),
@@ -256,6 +259,11 @@ class GestureEngine:
 
     def reset(self) -> None:
         c = self.cfg
+        self._easy_armed = False
+        self._easy_pose = ""
+        self._easy_since = 0.
+        self._easy_anchor = None
+        self._easy_side = None
         self.mode = "idle"            # idle | pointer | pinch | drag | scroll | paused | lost
         self.paused = False
         self._paused_at = 0.0
@@ -312,6 +320,8 @@ class GestureEngine:
     # ── one frame ────────────────────────────────────────────────────────────
     def update(self, hands: list, now: float) -> list[Event]:
         c = self.cfg
+        if c.easy:
+            return self._easy_update(hands, now)
         ev: list[Event] = []
         hand = self.choose(hands or [])
         if hand is None:
@@ -580,6 +590,62 @@ class GestureEngine:
         return max(t for t, v in g if v >= 0.9 * widest)
 
 
+    def _easy_update(self, hands, now):
+        hand = self.choose(hands)
+        if hand is None or (self._easy_side and self._easy_side != hand.side):
+            self._easy_armed = False
+            self._easy_side = self._prev_wrist = self._easy_anchor = None
+            self._easy_pose = ""
+            self.mode = "lost"
+            self.info.update(mode="lost", pose="none", score=0.)
+            return [Event("lost")]
+        self._easy_side = hand.side
+        self._prev_wrist = hand.landmarks[WRIST]
+        f = features(hand)
+        point = f.tip if self.cfg.steer == "finger" else f.palm
+        mode = f.pose
+        if mode not in ("palm", "v"):
+            limit = self.cfg.pinch_off if self._easy_pose == "pinch" else self.cfg.pinch_on
+            if f.pinch_index < limit:
+                mode = "pinch"
+        new_pose = mode != self._easy_pose
+        prior, held = self._easy_pose, now-self._easy_since
+        if new_pose:
+            self._easy_pose, self._easy_since = mode, now
+            self._easy_anchor = None
+        self.info.update(pose=mode, pinch=round(f.pinch_index,2), size=round(f.size,3), score=hand.score, side=hand.side)
+        events = [Event("anchor", *point)]
+        if self.paused or mode == "palm":
+            self._easy_armed = False
+            self.mode = "paused"
+        elif mode == "point":
+            self.mode = "pointer"
+            if new_pose and prior == "pinch" and held >= .045 and self._easy_armed:
+                events.append(Event("click"))
+            if now-self._easy_since >= .09:
+                self._easy_armed = True
+                events.append(Event("move", *point))
+        elif mode == "v":
+            self.mode = "scroll"
+            self._easy_armed = False
+            if now-self._easy_since >= .12:
+                if self._easy_anchor is None:
+                    self._easy_anchor = f.palm[1]
+                step = max(.012, f.size * .75 / self.cfg.scroll_gain)
+                delta = self._easy_anchor-f.palm[1]
+                amount = int(delta/step)
+                if amount:
+                    self._easy_anchor = f.palm[1]
+                    amount = max(-3,min(3,amount))
+                    events.append(Event("scroll",amount=-amount if self.cfg.reverse_scroll else amount))
+        else:
+            self.mode = "pinch" if mode == "pinch" else "idle"
+            if mode != "pinch":
+                self._easy_armed = False
+        self.info["mode"] = self.mode
+        return events
+
+
 def features_size(hand: Hand) -> float:
     p = hand.landmarks
-    return _d(p[WRIST], p[MIDDLE_MCP])
+    return _d(p[WRIST], p[MIDDLE_MCP], hand.aspect)

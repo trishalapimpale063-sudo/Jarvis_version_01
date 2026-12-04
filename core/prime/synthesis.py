@@ -101,6 +101,9 @@ def answer(task, *, brief=False):
             add(qualifications, name + " requests confirmation before further action.")
         if result["status"] != "completed":
             add(qualifications, name + " returned " + result["status"].replace("_", " ") + ".")
+            for err in result.get("errors", [])[:3]:
+                if isinstance(err, dict) and err.get("message"):
+                    add(qualifications, name + " · " + str(err.get("code", "error")) + ": " + str(err["message"]))
         for text in result["limitations"][:2] + result["assumptions"][:2]:
             add(qualifications, text)
         for step in result["suggested_next_steps"][:3]:

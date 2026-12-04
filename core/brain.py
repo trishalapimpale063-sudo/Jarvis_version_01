@@ -330,6 +330,15 @@ class Brain:
         text = (text or "").strip()
         if not text:
             return ""
+        if source == "chat":
+            from core.prime.projects import command
+            def deliver(message, acknowledged=False):
+                if self.ui:
+                    self.ui.ui_event({"kind": "project_notice", "text": message, "acknowledged": acknowledged})
+            project_reply = command(text, agent=specialist, scope=scope, notify=deliver)
+            if project_reply is not None:
+                deliver(project_reply, acknowledged=True)
+                return project_reply
         # A typed yes or no to a waiting confirmation came from a person's own keyboard, so it counts like the button.
         if not specialist and source == "chat" and confirm.pending_title() and (_CONFIRM_YES.match(text) or _CONFIRM_NO.match(text)):
             accepted = bool(_CONFIRM_YES.match(text))
@@ -353,6 +362,10 @@ class Brain:
             try:
                 quick = None if specialist else quick_answers.answer(text)
                 routed = None if quick or specialist else (route_command(text) if source == "chat" else None)
+                if routed and source == "chat":
+                    from core.prime.router import RUN_ANALYSIS
+                    if RUN_ANALYSIS.match(text):
+                        routed = None
                 if quick:
                     print("[Brain] instant answer (no model)")
                     reply, spoken = quick, make_spoken(quick)

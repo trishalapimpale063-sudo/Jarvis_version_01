@@ -7,6 +7,11 @@ from .synthesis import answer
 
 
 async def consult(text, cancel, *, agent=None, scope=None, desktop_checked=False, host=None):
+    if host is None:
+        from .projects import command
+        project = command(text, agent=agent, scope=scope)
+        if project is not None:
+            return project
     host = host or coordinator()
     route = Route("C", (agent,), text) if agent else classify(text, desktop_checked=desktop_checked)
     if route.category == "clarify":

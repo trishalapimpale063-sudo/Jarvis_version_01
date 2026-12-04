@@ -196,6 +196,15 @@ class AirCursorPage(QWidget):
         lay.addLayout(grid)
 
         combos = QGridLayout()
+        combos.addWidget(_lbl("Monitor", 9, DIM), 3, 0)
+        self._monitor = QComboBox()
+        self._monitor.addItem("Primary display", "")
+        from core.cursor_controller import monitors
+        for name, (left, top, right, bottom) in monitors().items():
+            self._monitor.addItem(f"{name.split(chr(92))[-1]} · {right-left} × {bottom-top}", name)
+        self._monitor.setCurrentIndex(max(0,self._monitor.findData(s.get("monitor",""))))
+        self._monitor.currentIndexChanged.connect(lambda _: self.svc.update_settings(monitor=self._monitor.currentData()))
+        combos.addWidget(self._monitor,3,1)
         combos.addWidget(_lbl("Pointer", 9, DIM), 2, 0)
         self._mode_combo = QComboBox()
         self._mode_combo.addItem("Finger: move just your index finger, the hand can rest", ("relative", "finger"))
@@ -222,9 +231,35 @@ class AirCursorPage(QWidget):
         for cbx in (self._right_combo, self._hand_combo):
             cbx.setStyleSheet(f"color: {TEXT}; background: {BG}; border: 1px solid {BORDER}; padding: 3px;")
         lay.addLayout(combos)
+        easy = QCheckBox("Easy mode · one hand")
+        easy.setChecked(s.get("easy", True))
+        easy.toggled.connect(lambda value: self.svc.update_settings(easy=value))
+        lay.addWidget(easy)
+        lay.addWidget(_lbl("Point to move. Pinch and release to click. Hold two fingers up and move vertically "
+                           "to scroll. Open your palm to reposition. Ctrl+Alt+X stops Air Cursor.", 8, TEXT))
+        reverse = QCheckBox("Reverse one-hand scrolling")
+        reverse.setChecked(s.get("reverse_scroll", False))
+        reverse.toggled.connect(lambda value: self.svc.update_settings(reverse_scroll=value))
+        lay.addWidget(reverse)
+        defaults = _btn("Restore pointer and gesture defaults")
+        def restore():
+            from core.air_cursor import DEFAULTS
+            self._mode_combo.setCurrentIndex(0)
+            self._hand_combo.setCurrentIndex(0)
+            self._right_combo.setCurrentIndex(0)
+            self._monitor.setCurrentIndex(0)
+            easy.setChecked(True)
+            reverse.setChecked(False)
+            self._palm_box.setChecked(False)
+            for slider, key in ((self._sens,"sensitivity"),(self._smooth,"smoothing"),(self._speed,"speed"),
+                                (self._pinch,"pinch_on"),(self._dbl,"double_window"),(self._hold,"click_max"),(self._scroll,"scroll_gain")):
+                slider.setValue(round(DEFAULTS[key]*100))
+            self.svc.update_settings(**{k:v for k,v in DEFAULTS.items() if k!="allowed"})
+        defaults.clicked.connect(restore)
+        lay.addWidget(defaults)
 
         lay.addWidget(_lbl(
-            "<b>Gestures</b><br>☝ Index finger out: move the pointer. With <i>Finger</i> steering just move the finger "
+            "<b>Advanced mode gestures</b><br>☝ Index finger out: move the pointer. With <i>Finger</i> steering just move the finger "
             "(rest your hand or elbow); with <i>Hand</i> move the hand. Slow = fine control, quick = far. Hold still and "
             "it locks in place. Reached the edge of the screen? The pointer waits there; carry on.<br>✊ Hand steering: "
             "make a fist to move your hand back without moving the pointer (like lifting a mouse)"
@@ -434,7 +469,11 @@ class CalibrationOverlay(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        scr = QGuiApplication.primaryScreen()
+        monitor = svc.settings.get("monitor","").split(chr(92))[-1]
+        scr = next((s for s in QGuiApplication.screens() if monitor and s.name().split(chr(92))[-1]==monitor),
+                   QGuiApplication.primaryScreen())
+        if scr:
+            self.setScreen(scr)
         self.setGeometry(scr.geometry() if scr else QRect(0, 0, 1366, 768))
         self._cancel = _btn("Cancel (Esc)")
         self._cancel.setParent(self)

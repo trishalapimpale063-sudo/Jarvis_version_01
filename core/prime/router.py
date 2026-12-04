@@ -31,6 +31,30 @@ PATTERNS = {agent: re.compile(pattern, re.I) for agent, pattern in {
 EXPLICIT = re.compile(r"^(?:@|(?:ask|talk to)\s+)?(" + "|".join(VERSIONS) + r")\b(?:\s*[:,]\s*|\s+|$)(.*)$", re.I | re.S)
 ACTION = re.compile(r"^(?:please\s+)?(?:open|launch|send|delete|move|rename|purchase|buy|install|download|run|execute|email|turn|mute|play|schedule|remind me|show my|save|remember)\b", re.I)
 PREFIX = re.compile(r"^(?:(?:hey|ok)\s+)?jarvis\s*[,!:]\s*", re.I)
+BUILD_UI = re.compile(r"\b(?:build|create|implement|develop|make)\b.{0,80}\b(?:ui|user interface|front.?end|web(?:site|page)|dashboard|web app|interface prototype)\b", re.I)
+HEAVY = re.compile(r"^heavy(?: mode)?\s*[:,]|\b(?:comprehensive|multi.stage|deep research|full report|detailed report|audit (?:the|my|this) (?:repository|codebase)|question bank|feasibility report)\b", re.I)
+PROJECT_LIST = {"what tasks are running","list tasks","list projects","show projects","what projects are running"}
+RUN_ANALYSIS = re.compile(r"^run (?:an? )?(?:statistical analysis|data analysis)\b", re.I)
+
+
+def project_route(text):
+    """Only explicitly requested builds and substantive deliverables enter the project queue."""
+    q = PREFIX.sub("", text.strip())
+    if not q or len(q) > 8000 or ACTION.search(q) and not re.match(r"^run (?:an? )?(?:analysis|audit|statistical analysis)\b", q, re.I):
+        return None
+    if BUILD_UI.search(q):
+        return Route("project", ("chronos", "muse", "forge", "sentinel"), q)
+    if HEAVY.search(q):
+        query = re.sub(r"^heavy(?: mode)?\s*[:,]\s*", "", q, flags=re.I)
+        agents = [a for a, pattern in PATTERNS.items() if pattern.search(query)]
+        if re.search(r"repository|codebase", query, re.I) and "forge" not in agents:
+            agents.append("forge")
+        if re.search(r"question bank", query, re.I) and "athena" not in agents:
+            agents.append("athena")
+        if not agents:
+            return Route("clarify", (), query)
+        return Route("project" if len(agents) > 1 else "heavy", tuple(agents), query)
+    return None
 
 # Short intent examples support local similarity scoring when exact phrases miss.
 # Generic verbs alone should never select a specialist.
@@ -81,6 +105,11 @@ def classify(text, *, desktop_checked=False):
     if explicit:
         agent, question = explicit.groups()
         return Route("C" if question.strip() else "clarify", (agent.lower(),), question.strip())
+    project = project_route(q)
+    if project:
+        return project
+    if RUN_ANALYSIS.match(q):
+        return Route("C", ("quantum",), q)
     if ACTION.search(q) or (not desktop_checked and desktop_route(q)):
         return Route("B")
     hits = [name for name, pat in PATTERNS.items() if pat.search(q)] or closest(q)

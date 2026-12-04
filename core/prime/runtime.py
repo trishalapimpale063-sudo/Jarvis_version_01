@@ -21,7 +21,7 @@ from .sdk import AgentContext, AgentRequest, AgentResult, Limits, TaskStop, deco
 
 WORKER = Path(__file__).with_name("worker.py")
 FRAME = 2_000_000
-FILE_TYPES = {"forge": {".py", ".js", ".ts", ".txt"}, "oracle": {".txt", ".md"},
+FILE_TYPES = {"atlas": {".json"}, "forge": {".py", ".js", ".ts", ".txt"}, "oracle": {".txt", ".md"},
               "quantum": {".csv"}, "sentinel": {".py", ".json", ".txt", ".kt", ".toml", ".xml"},
               "athena": {".txt", ".md"}}
 
@@ -34,6 +34,19 @@ def snapshot(agent, name, blob):
             or not isinstance(blob, bytes) or not 0 < len(blob) <= 240000):
         raise ValueError("Select a supported non-secret text file of up to 240 KB.")
     return AgentContext(agent, {name: blob})
+
+
+def snapshots(agent, entries):
+    files = {}
+    for name, blob in entries:
+        snapshot(agent, name, blob)
+        if name.casefold() in {f.casefold() for f in files}:
+            raise ValueError("Choose files with distinct names")
+        files[name] = blob
+    maximum = 1 if agent == "quantum" else 12
+    if not 1 <= len(files) <= maximum or sum(map(len, files.values())) > 600000:
+        raise ValueError(f"Select up to {maximum} files within a total of 600 KB")
+    return AgentContext(agent, files)
 
 
 class Activity:
@@ -169,14 +182,27 @@ async def worker(package, packet, on_frame):
             await process.wait()
 
 
-def prepare_context(agent, scope, reports):
+def prepare_context(agent, scope, reports, query=""):
     files = scope.files if scope else {}
+    if files and agent == "atlas":
+        steps = []
+        for blob in files.values():
+            statement = decode(blob.decode("utf-8-sig"))
+            if not isinstance(statement, dict) or statement.get("operation") not in {"income_statement","balance_sheet","cash_flow_statement"}:
+                raise ValueError("Select JSON statements containing a supported operation and its numerical inputs")
+            steps.append({"tool":"statement_analyzer","inputs":statement})
+        return {"steps":steps}
     if files and agent == "oracle":
         return {"mode": "documents"}
+    if files and agent == "athena" and re.search(r"\b(document|question bank|attached|textbook)\b",query,re.I):
+        topic = re.search(r"\b(?:find|locate|retrieve)\s+(.{1,160}?)\s+questions?\b",query,re.I)
+        return {"tool":"document_search","inputs":{"kind":"question","query":topic[1] if topic else ""}}
     if files and agent == "quantum":
         return {"dataset": next(iter(files))}
     if files and agent == "sentinel" and any(name.casefold() == "androidmanifest.xml" for name in files):
         return {"mode": "android"}
+    if files and agent == "sentinel" and re.search(r"\bsource code\b",query,re.I) and all(name.lower().endswith(".py") for name in files):
+        return {"mode":"source"}
     if reports and agent == "nexus":
         rows = []
         for r in reports:
@@ -216,7 +242,7 @@ class Coordinator:
         return state
 
     async def run(self, route: Route, *, scopes=(), limits=None, cancel=None, gateway=None, model_agents=None,
-                  _budget=None):
+                  _budget=None, project_id=None, design_brief=None, artifact_sink=None, peer_reports=()):
         if not route.agents or len(set(route.agents)) != len(route.agents) or any(a not in VERSIONS for a in route.agents):
             raise ValueError("Select known, unique specialists")
         if not route.query.strip() or len(route.query) > 8000:
@@ -226,17 +252,23 @@ class Coordinator:
         if len(by_agent) != len(scopes) or not by_agent.keys() <= set(route.agents):
             raise ValueError("Scope must belong to one selected specialist")
         for scope in scopes:
-            if len(scope.files) > 1 or (scope.online and (scope.agent_id != "oracle" or scope.files)):
-                raise ValueError("Use one local snapshot or one authorized public research objective")
-            for name, blob in scope.files.items():
-                snapshot(scope.agent_id, name, blob)
+            if scope.online and (scope.agent_id != "oracle" or scope.files):
+                raise ValueError("Choose local documents or an authorized public research objective")
+            if scope.files:
+                snapshots(scope.agent_id, scope.files.items())
         budget = _budget or Budget(limits or Limits(), cancel or threading.Event())
         limits = budget.limits
         model_agents = set(model_agents if model_agents is not None else route.agents)
         gateways = gateway if isinstance(gateway, dict) else dict.fromkeys(model_agents, gateway)
-        if any(s.files and gateways.get(s.agent_id) for s in scopes):
+        from .gateway import LocalGateway
+        if any(s.files and gateways.get(s.agent_id) and not
+               (s.local_inference and type(gateways[s.agent_id]) is LocalGateway) for s in scopes):
             raise ValueError("Selected files are local-only. Model sharing requires a separate text objective.")
-        parent = uuid.uuid4().hex[:12]
+        parent = project_id or uuid.uuid4().hex[:12]
+        if not re.fullmatch(r"[a-f0-9]{12}", parent):
+            raise ValueError("Invalid task identity")
+        if design_brief is not None and (route.agents != ("muse",) or artifact_sink is None):
+            raise ValueError("Design export requires a task-local MUSE destination")
         started = time.monotonic()
         emit = lambda stage, agent="", **kw: self.activity.add(parent, stage, agent, **kw)
         emit("received")
@@ -262,13 +294,26 @@ class Coordinator:
                         raise TaskStop("incompatible", str(exc)) from exc
                     budget.admit("activation")
                     scope = by_agent.get(agent)
-                    context = prepare_context(agent, scope, reports)
+                    context = prepare_context(agent, scope, reports, route.query)
                     selected_gateway = gateways.get(agent)
                     use_model = bool(selected_gateway and agent in model_agents)
                     if use_model:
                         context["use_model"] = True
                     online = bool(scope and scope.online)
                     tools = sorted(TOOLS[agent])
+                    baseline = None
+                    if agent == "quantum" and scope and scope.files:
+                        baseline = re.search(r"\btrain (?:a )?(?:lightweight )?baseline (?:model )?(?:to predict|for) ([a-zA-Z_][a-zA-Z0-9_]{0,63})\b",route.query,re.I)
+                    if baseline:
+                        context = {"steps":[{"tool":"dataset_loader","inputs":{"dataset":"main","file":next(iter(scope.files))}},
+                                            {"tool":"data_quality_auditor","inputs":{"dataset":"main"}},
+                                            {"tool":"descriptive_statistics","inputs":{"dataset":"main"}},
+                                            {"tool":"visualization_generator","inputs":{"dataset":"main","auto":True}},
+                                            {"tool":"baseline_model_trainer","inputs":{"dataset":"main","target":baseline[1]}}]}
+                        tools.append("baseline_model_trainer")
+                    if design_brief is not None:
+                        context.update(mode="app", brief=design_brief, export="html", theme="dark")
+                        tools.append("prototype_exporter")
                     objective = route.query
                     if len(route.agents) > 1:
                         focus = {"titan": "Assess the customer problem and commercial assumptions",
@@ -285,13 +330,18 @@ class Coordinator:
                     emit("selected", agent, objective=req.objective[:320], depends_on=[r["agent_id"] for r in reports])
                     packet = {"request": req.wire(), "files": {k: base64.b64encode(v).decode() for k, v in
                               (scope.files if scope else {}).items()}, "grants": {"model": selected_gateway.model if use_model else None,
-                              "online": online, "tool_calls": limits.tool_calls}}
+                              "online": online, "tool_calls": limits.tool_calls, "design_export": design_brief is not None,
+                              "baseline":bool(baseline)}}
+                    if agent=="sentinel" and project_id:
+                        packet["grants"]["specialist_tools"]={"muse":sorted(TOOLS["muse"] | {"prototype_exporter"})}
                     emit("context_prepared", agent, files=len(packet["files"]), online=online)
 
                     async def frame(kind, value):
                         budget.check()
                         if agent in self.registry.disabled:
                             raise TaskStop("disabled", "Specialist disabled during execution.")
+                        if kind == "html" and agent == "muse" and design_brief is not None:
+                            return artifact_sink(value)
                         if kind == "tool" and isinstance(value, str) and value in tools:
                             budget.admit("tool")
                             emit("tool", agent, name=value)
@@ -300,7 +350,13 @@ class Coordinator:
                         if kind == "model" and use_model:
                             emit("model_requested", agent, model=selected_gateway.model)
                             call_start = time.monotonic()
-                            reply = await budget.model(selected_gateway, value)
+                            try:
+                                reply = await budget.model(selected_gateway, value)
+                            except TaskStop as error:
+                                emit("model_error", agent, model=selected_gateway.model, code=error.code, message=str(error)[:240])
+                                unresolved.append({"agent":agent,"code":error.code,
+                                                   "message":f"{agent.upper()} · {selected_gateway.model}: {error}"[:360]})
+                                raise
                             emit("model_result", agent, model=selected_gateway.model,
                                  elapsed_ms=round((time.monotonic() - call_start) * 1000, 1),
                                  input_tokens=reply.get("input_tokens"), output_tokens=reply.get("output_tokens"))
@@ -313,6 +369,7 @@ class Coordinator:
                         self.registry.record(agent, value)
                         raise TaskStop(value.lower(), agent.upper() + " reported " + value + ".")
                     data = AgentResult.parse(value, req).data
+                    data["granted_tools"] = tools
                     self.registry.record(agent, "AVAILABLE")
                     data["objective"] = req.objective
                     data["model"] = selected_gateway.model if use_model and data["usage"].get("model_calls") else None
@@ -343,12 +400,14 @@ class Coordinator:
                 unresolved.append({"agent": agent, "code": exc.code, "message": str(exc)})
                 emit("stopped", agent, code=exc.code)
             except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as exc:
-                unresolved.append({"agent": agent, "code": "invalid_response", "message": "Specialist unavailable or invalid response."})
+                from core.diag_log import redact
+                reason = redact(str(exc))[:180] if isinstance(exc, ValueError) else type(exc).__name__
+                unresolved.append({"agent": agent, "code": "invalid_response", "message": agent.upper()+" could not complete the request: "+reason})
                 emit("failed", agent, error=type(exc).__name__)
 
         async def work():
             review = "nexus" in route.agents and len(route.agents) > 1
-            await asyncio.gather(*(invoke(a) for a in route.agents if a != "nexus" or not review))
+            await asyncio.gather(*(invoke(a, peer_reports if a == "nexus" else ()) for a in route.agents if a != "nexus" or not review))
             if review:
                 shareable = [r for r in results if not (by_agent.get(r["agent_id"]) and by_agent[r["agent_id"]].files)]
                 if limits.review_rounds and shareable:

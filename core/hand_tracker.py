@@ -37,6 +37,7 @@ class Hand:
     side: str = "Right"                # the user's own hand
     score: float = 1.0                 # handedness confidence
     world: Optional[list] = None       # 21 x (x, y, z) in metres around the hand's centre: true 3D shape, whichever way the hand faces
+    aspect: float = 4 / 3
 
 
 @dataclass
@@ -136,7 +137,7 @@ class HandTracker:
                 c = res.handedness[i][0]
                 side, score = (c.category_name or "Right"), float(c.score or 0.0)
             world = [(p.x, p.y, p.z) for p in worlds[i]] if i < len(worlds) else None
-            hands.append(Hand([(p.x, p.y, p.z) for p in lms], side, score, world))
+            hands.append(Hand([(p.x, p.y, p.z) for p in lms], side, score, world, rgb.shape[1] / rgb.shape[0]))
         return TrackResult(hands, ms)
 
     def close(self) -> None:

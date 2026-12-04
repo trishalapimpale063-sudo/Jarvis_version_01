@@ -20,6 +20,7 @@ config/whatsapp_web/
 memory/long_term.json
 memory/conversation_history.json
 memory/tasks/
+memory/prime-projects/
 memory/skills/
 memory/recovery/
 memory/*.bak

@@ -74,6 +74,7 @@ class CursorConfig:
     edge_px: int = 2                  # never closer to the screen edge than this (keeps clear of PyAutoGUI's corner fail-safe)
     mode: str = "relative"            # relative | absolute
     steer: str = "finger"             # relative mode: what the anchor follows (finger | hand); picks the tuning below
+    monitor: str = ""
 
 
 @dataclass(frozen=True)
@@ -110,6 +111,16 @@ TUNING = {
 GLIDE_HZ = 120.0
 REWIND_S = 0.8                        # a pinch starting puts the pointer back where it was when the fingers began to close,
                                       # at most this long ago
+
+
+def monitors():
+    """Bounds in the coordinate system Windows uses for pointer events."""
+    try:
+        import win32api
+        return {win32api.GetMonitorInfo(handle)["Device"]: tuple(rect)
+                for handle, _, rect in win32api.EnumDisplayMonitors()}
+    except (ImportError, OSError):
+        return {}
 
 
 def _screen() -> tuple[int, int]:
@@ -209,6 +220,7 @@ class CursorController:
         self.preview = preview
         self._screen_fn = screen or _screen
         self._screen: tuple[int, int] = (1920, 1080)
+        self.origin = (0, 0)
         self._screen_checked = 0.0
         self.actions: list[tuple] = []          # preview mode: what would have happened
         self.dragging = False
@@ -257,7 +269,13 @@ class CursorController:
         now = time.monotonic()
         if now - self._screen_checked > 2.0:     # follows a resolution change within two seconds
             try:
-                self._screen = tuple(int(v) for v in self._screen_fn())  # type: ignore[assignment]
+                rect = monitors().get(self.cfg.monitor) if self.cfg.monitor else None
+                if rect:
+                    self.origin = rect[:2]
+                    self._screen = (rect[2] - rect[0], rect[3] - rect[1])
+                else:
+                    self.origin = (0, 0)
+                    self._screen = tuple(int(v) for v in self._screen_fn())
             except Exception:
                 pass
             self._screen_checked = now
@@ -266,7 +284,8 @@ class CursorController:
     def _clamp(self, x: float, y: float) -> tuple[float, float]:
         w, h = self.screen()
         e = self.cfg.edge_px
-        return min(w - 1 - e, max(e, x)), min(h - 1 - e, max(e, y))
+        left, top = self.origin
+        return min(left+w-1-e, max(left+e, x)), min(top+h-1-e, max(top+e, y))
 
     # ── absolute mapping ─────────────────────────────────────────────────────
     def map(self, x: float, y: float, t: float) -> tuple[int, int]:
@@ -275,7 +294,11 @@ class CursorController:
         u = (x - x0) / max(1e-3, x1 - x0)
         v = (y - y0) / max(1e-3, y1 - y0)
         g = max(0.3, min(3.0, c.sensitivity))
-        u, v = 0.5 + (u - 0.5) * g, 0.5 + (v - 0.5) * g
+        # Gain changes precision around the centre while preserving both calibrated endpoints.
+        def curve(value):
+            value = min(1., max(0., value))
+            return .5 + math.copysign(.5 * abs(2 * value - 1) ** (1 / g), value - .5)
+        u, v = curve(u), curve(v)
         if self._last_raw is not None and c.speed != 1.0:
             dt = max(1e-3, t - self._last_t)
             spd = math.hypot(u - self._last_raw[0], v - self._last_raw[1]) / dt     # screen-widths per second
@@ -284,7 +307,7 @@ class CursorController:
             v = self._last_raw[1] + (v - self._last_raw[1]) * boost
         self._last_raw, self._last_t = (u, v), t
         w, h = self.screen()
-        px, py = self._clamp(self._fx(u, t) * w, self._fy(v, t) * h)
+        px, py = self._clamp(self.origin[0]+self._fx(u, t)*w, self.origin[1]+self._fy(v, t)*h)
         return int(round(px)), int(round(py))
 
     # ── relative mapping ─────────────────────────────────────────────────────
@@ -305,7 +328,7 @@ class CursorController:
                 sx, sy = self._start
             else:
                 w, h = self.screen()
-                sx, sy = w / 2, h / 2
+                sx, sy = self.origin[0]+w/2, self.origin[1]+h/2
             self._fpos = [float(sx), float(sy)]
         if self._prev is None:
             self._prev, self._prev_t = (hx, hy), t

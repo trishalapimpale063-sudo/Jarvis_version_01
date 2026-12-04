@@ -72,8 +72,8 @@ else:
 """
 
 
-def disposable_sources(tmp):
-    archive = subprocess.check_output(["git", "archive", "--format=zip", BASE], cwd=ROOT)
+def disposable_sources(tmp, baseline=BASE):
+    archive = subprocess.check_output(["git", "archive", "--format=zip", baseline], cwd=ROOT)
     copies = []
     for label in ("before", "after"):
         dest = tmp / label
@@ -82,9 +82,10 @@ def disposable_sources(tmp):
         (dest / "config/api_keys.json").write_text('{"keys_setup_done":true,"os_system":"windows"}')
         if label == "after":
             for rel in ["main.py", "ui.py", "core/brain.py", "core/omniroute.py", "core/permissions.py",
-                        "ultimate/panel.py", "ultimate/agents.py"]:
+                        "ultimate/panel.py", "ultimate/agents.py","core/air_cursor.py","core/air_cursor_ui.py",
+                        "core/hand_tracker.py","core/cursor_controller.py","core/gesture_engine.py"]:
                 shutil.copy2(ROOT / rel, dest / rel)
-            shutil.copytree(ROOT/"core/prime", dest/"core/prime", ignore=shutil.ignore_patterns("__pycache__"))
+            shutil.copytree(ROOT/"core/prime", dest/"core/prime", dirs_exist_ok=True,ignore=shutil.ignore_patterns("__pycache__"))
         copies.append(dest)
     return copies
 
@@ -101,10 +102,41 @@ def child(root, *args):
                            if s.startswith("PRIME_RESULT ")))
 
 
-def performance():
+def performance(baseline=BASE):
     with tempfile.TemporaryDirectory(prefix="prime-performance-") as tmp:
-        roots = disposable_sources(Path(tmp))
+        roots = disposable_sources(Path(tmp),baseline)
         return {label:[child(root, "ui") for _ in range(3)] for label,root in zip(("before","after"), roots)}
+
+
+def durable_comparison(agents, question, model):
+    from contextlib import redirect_stdout
+    from core import task_engine
+    from core.prime.artifacts import checked
+    from core.prime.projects import Projects
+    from core.prime.registry import Registry
+    from core.prime.runtime import Coordinator,Route
+    with tempfile.TemporaryDirectory() as scratch, redirect_stdout(io.StringIO()):
+        root=Path(scratch)
+        registry=Registry(settings=root/"policy.json")
+        for agent in agents:
+            registry.assign_local(agent,model)
+        original=task_engine.CHECKPOINT_DIR
+        task_engine.CHECKPOINT_DIR=root/"engine"
+        service=Projects(root/"projects",Coordinator(registry))
+        try:
+            key=service.submit(Route("heavy",agents,question))
+            service.pool.shutdown(wait=True)
+            row=service.rows[key]
+            folder=service.root/key
+            receipt=row["artifacts"]["report.md"]
+            if not checked(folder,receipt):
+                raise ValueError("Benchmark report failed its hash check")
+            usage=[json.loads((folder/(a+".json")).read_text(encoding="utf-8"))["usage"] for a in agents]
+            return ((folder/"report.md").read_text(encoding="utf-8"),row["elapsed"]*1000,row["status"].lower(),
+                    *(sum(item[k] for item in usage) for k in ("model_calls","reported_input_tokens","reported_output_tokens")))
+        finally:
+            service.pool.shutdown(wait=True)
+            task_engine.CHECKPOINT_DIR=original
 
 
 def comparison(model):
@@ -125,7 +157,9 @@ def comparison(model):
         baseline, _ = disposable_sources(Path(tmp))
         for ident, question, expected in cases:
             for label, agents in groups.items():
-                if agents:
+                if label=="D":
+                    reply,ms,status,calls,inp,out=durable_comparison(agents,question,model)
+                elif agents:
                     r = asyncio.run(host.run(Route("C" if label=="B" else "D",agents,question),
                         limits=Limits(seconds=35,model_calls=2,output_tokens=512),gateway=LocalGateway(model)))
                     reply, ms, status, u = answer(r), r["elapsed_ms"], r["status"], r["usage"]
@@ -141,7 +175,7 @@ def comparison(model):
                              "failed":status=="failed","latency_ms":ms,"model_calls":calls,"input_tokens":inp,"output_tokens":out})
                 outputs.append({"configuration":label,"task_id":ident,"text":reply,"status":status})
         configs = {k:{"description":str(v or "Direct Brain"),"model":model,"evidence":"Same numeric user input",
-                      "tools":"Original desktop" if k=="A" else ", ".join(v),"token_budget":"512 output, 32000 input",
+                      "tools":"Original desktop" if k=="A" else ", ".join(v),"token_budget":"4096 parent output, 32000 input" if k=="D" else "512 output, 32000 input",
                       "dataset":"Angular momentum, three signed SI values","evaluation_criteria":"Expected number followed by mass unit",
                       "environment":"Same Windows host, loopback inference"} for k,v in groups.items()}
         pkg=host.registry.package("quantum");pkg.verify()
@@ -155,6 +189,7 @@ if __name__ == "__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("mode",choices=("routing","performance","comparison"))
     parser.add_argument("--local-model")
+    parser.add_argument("--baseline",default=BASE)
     args=parser.parse_args()
-    out = routing() if args.mode=="routing" else performance() if args.mode=="performance" else comparison(args.local_model)
+    out = routing() if args.mode=="routing" else performance(args.baseline) if args.mode=="performance" else comparison(args.local_model)
     print(json.dumps(out, indent=2))

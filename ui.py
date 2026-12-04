@@ -4908,7 +4908,8 @@ class MainWindow(QMainWindow):
                 "specialist": specialist, "scope": scope}, daemon=True).start()
             return
         from core.presentation import current_task_progress, is_task_progress_question
-        if is_task_progress_question(text):
+        from core.prime.router import PREFIX, PROJECT_LIST
+        if PREFIX.sub("",command) not in PROJECT_LIST and is_task_progress_question(text):
             # A status check can arrive while the current reply is still streaming.
             self._chat_area.add_message("assistant", current_task_progress())
             return
@@ -6403,6 +6404,11 @@ class MainWindow(QMainWindow):
         return self._evt_router
 
     def _on_ui_event(self, ev: dict):
+        if ev.get("kind") == "project_notice":
+            self._chat_area.add_message("assistant", ev["text"])
+            if ev.get("acknowledged"):
+                self._apply_state("IDLE")
+            return
         ultimate = getattr(self, "_ultimate", None)
         if ultimate:
             kind = ev.get("type")

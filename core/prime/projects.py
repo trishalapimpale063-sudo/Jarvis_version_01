@@ -14,7 +14,7 @@ import psutil
 from core.diag_log import redact
 from core.task_engine import TaskStep, get_task_engine
 from .artifacts import atomic, checked, publish
-from .router import BUILD_UI, PREFIX, PROJECT_LIST, Route, project_route
+from .router import wants_ui, PREFIX, PROJECT_LIST, Route, project_route
 from .registry import VERSIONS
 from .runtime import coordinator, snapshot, snapshots
 from .sdk import Limits
@@ -270,7 +270,7 @@ class Projects:
         prior = row["elapsed"]
         end = started + max(0, row["deadline_seconds"] - prior)
         results = {}
-        ui_build = bool(BUILD_UI.search(row["objective"]))
+        ui_build = wants_ui(row["objective"])
 
         def event(stage):
             row["events"].append({"stage": stage, "at": time.time()})
@@ -607,7 +607,7 @@ def command(text, *, agent=None, scope=None, notify=None):
             if action in {"resume", "continue"}:
                 service.resume(ident, notify)
             return service.describe(ident)
-        if agent and not BUILD_UI.search(q):
+        if agent and not wants_ui(q):
             route = Route("heavy", (agent,), route.query)
         if not route.agents:
             return "Which specialist and deliverable should this project use?"

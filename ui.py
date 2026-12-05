@@ -3155,6 +3155,7 @@ class ChatMessageWidget(QFrame):
         self._content = content
         self._timestamp = timestamp or time.strftime("%H:%M:%S")
         self._assistant_name = assistant_name.upper()
+        self.setProperty("role", role)          # lets a skin style user / assistant cards (ultimate/claude_skin.py)
         self._init_ui()
 
     def _init_ui(self):
@@ -4596,6 +4597,7 @@ class MainWindow(QMainWindow):
     _ui_evt_sig     = pyqtSignal(dict)       # popups / chat streaming / file chooser / emotion (any thread)
     _key_check_sig  = pyqtSignal(str, bool)  # (result sentence, ok) after API keys are saved
     _capture_sig    = pyqtSignal(bool, object)  # hide (True) / restore (False) JARVIS windows around a screenshot
+    _phone_sig      = pyqtSignal()           # phone paired: the dashboard calls from its network thread
 
     def __init__(self, face_path: str):
         super().__init__()
@@ -4771,7 +4773,8 @@ class MainWindow(QMainWindow):
         self._mute_btn = QPushButton()
 
         root.addLayout(body, stretch=1)
-        root.addWidget(self._build_footer())
+        self._footer = self._build_footer()
+        root.addWidget(self._footer)
 
         # Settings Hub Modal (Centered modern modal with all preserved settings)
         self._settings_modal = SettingsHubModal(self.centralWidget(), self)
@@ -4801,6 +4804,7 @@ class MainWindow(QMainWindow):
         self._conn_sig.connect(self._apply_connection)
         self._content_sig.connect(self._show_content)
         self._reconfig_sig.connect(self._show_setup)
+        self._phone_sig.connect(self.notify_phone_connected)
         self._camera_sig.connect(self._show_camera_frame)
         self._confirm_sig.connect(self._show_confirm_banner)
         self._confirm_hide_sig.connect(self._hide_confirm_banner)
@@ -6681,7 +6685,7 @@ class JarvisUI:
             pass
 
     def notify_phone_connected(self) -> None:
-        self._win.notify_phone_connected()
+        self._win._phone_sig.emit()              # widgets may only be touched on the Qt thread
 
     def set_state(self, state: str):
         self._win._state_sig.emit(state)

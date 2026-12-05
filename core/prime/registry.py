@@ -37,7 +37,7 @@ class Package:
     directory: Path
     python: Path
 
-    def verify(self):
+    def fingerprint(self):
         folder = self.directory / self.manifest.agent_id
         digest = hashlib.sha256()
         for path in sorted(folder.rglob("*")):
@@ -48,8 +48,14 @@ class Package:
             if path.is_file():
                 digest.update(path.relative_to(folder).as_posix().encode() + b"\0"
                               + hashlib.sha256(path.read_bytes()).digest())
-        digest.update((self.directory / "pyproject.toml").read_bytes())
-        if digest.hexdigest() != DIGESTS[self.manifest.agent_id]:
+        metadata = self.directory / "pyproject.toml"
+        if metadata.resolve() != metadata:
+            raise ValueError("Redirected specialist metadata")
+        digest.update(metadata.read_bytes())
+        return digest.hexdigest()
+
+    def verify(self):
+        if self.fingerprint() != DIGESTS[self.manifest.agent_id]:
             raise ValueError("Specialist package differs from the reviewed source")
 
 

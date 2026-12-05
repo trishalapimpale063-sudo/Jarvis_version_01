@@ -232,7 +232,7 @@ class AirCursorPage(QWidget):
             cbx.setStyleSheet(f"color: {TEXT}; background: {BG}; border: 1px solid {BORDER}; padding: 3px;")
         lay.addLayout(combos)
         easy = QCheckBox("Easy mode · one hand")
-        easy.setChecked(s.get("easy", True))
+        easy.setChecked(s.get("easy", False))
         easy.toggled.connect(lambda value: self.svc.update_settings(easy=value))
         lay.addWidget(easy)
         lay.addWidget(_lbl("Point to move. Pinch and release to click. Hold two fingers up and move vertically "
@@ -248,7 +248,7 @@ class AirCursorPage(QWidget):
             self._hand_combo.setCurrentIndex(0)
             self._right_combo.setCurrentIndex(0)
             self._monitor.setCurrentIndex(0)
-            easy.setChecked(True)
+            easy.setChecked(DEFAULTS["easy"])
             reverse.setChecked(False)
             self._palm_box.setChecked(False)
             for slider, key in ((self._sens,"sensitivity"),(self._smooth,"smoothing"),(self._speed,"speed"),
@@ -268,6 +268,11 @@ class AirCursorPage(QWidget):
             "<br>🤏 Pinch, then move: drag and drop<br>🖖 Keep pointing, bend the middle finger down to the thumb, let go: right click (index and middle both straight = the V for scrolling)"
             "<br>✌ Make a V, then hold your hand a little higher to scroll up, lower to scroll down; further = faster; "
             "back to where you started = stop<br>✋ Open hand: steers like pointing. (\"Open palm pauses\" makes it pause instead.)"
+            "<br>🪟 <b>Window mode:</b> index and middle up, thumb on the tip of your ring or little finger (your V), and "
+            "hold the hand <i>completely still</i> for 2 seconds until the preview says WINDOW MODE. Still touching, move "
+            "your hand up = maximize / restore, or down = minimize, and stay there half a second before letting go; "
+            "right / left = switch windows (one window per step, like Alt+Tab), let go to switch. Let go without moving "
+            "to cancel. Raising or lowering the V right away scrolls as always."
             "<br><br><b>Stop at once:</b> Ctrl+Alt+X, the Stop button, say \"stop Air Cursor\", or push the real mouse into a "
             "screen corner.", 8, TEXT))
         lay.addStretch()

@@ -45,7 +45,7 @@ def hand(cx=0.5, cy=0.75, s=0.18, ext=("index",), thumb="out", side="Right", sco
         p[3] = (cx - 0.40 * s / A, cy - 0.62 * s)
         p[4] = (cx - 0.10 * s / A, cy - 0.70 * s)
     else:
-        target = {"pinch_index": 8, "pinch_middle": 12, "pinch_ring": 16, "near_index": 8}[thumb]
+        target = {"pinch_index": 8, "pinch_middle": 12, "pinch_ring": 16, "pinch_pinky": 20, "near_index": 8}[thumb]
         tx, ty = p[target]
         gap = 0.28 * s if thumb == "near_index" else 0.02 * s
         p[4] = (tx - gap / A, ty + 0.02 * s)
@@ -1336,6 +1336,30 @@ def test_saved_release_threshold_from_the_old_slider_is_repaired(monkeypatch):
     assert ac.load_settings()["pinch_off"] == pytest.approx(0.38)
 
 
+def test_default_release_threshold_survives_cleaning_and_bad_version_5_saves_are_repaired(monkeypatch):
+    # 0.23 + 0.06 == 0.29000000000000004: clean() used to treat the default 0.29 as too close and save 0.38 instead.
+    assert ac.clean(dict(ac.DEFAULTS))["pinch_off"] == pytest.approx(0.29)
+    from memory import config_manager as cfgm
+    store = {"air_cursor": {**ac.DEFAULTS, "pinch_off": 0.38, "version": 5}}
+    monkeypatch.setattr(cfgm, "get_pref", lambda n, d=None: store.get(n, d))
+    monkeypatch.setattr(cfgm, "save_pref", lambda n, v: store.__setitem__(n, v))
+    assert ac.load_settings()["pinch_off"] == pytest.approx(0.29)
+    assert ac.save_settings({"sensitivity": 1.1})["pinch_off"] == pytest.approx(0.29)
+    assert store["air_cursor"]["pinch_off"] == pytest.approx(0.29) and store["air_cursor"]["version"] == ac.SETTINGS_VERSION
+
+
+def test_easy_mode_is_opt_in_and_the_old_default_is_switched_off(monkeypatch):
+    # Live camera test of 4 Dec 2026: easy mode moved the pointer 0 px in 20 s; the original mode moved it.
+    assert ac.DEFAULTS["easy"] is False
+    from memory import config_manager as cfgm
+    store = {"air_cursor": {**ac.DEFAULTS, "easy": True, "version": 6}}           # saved while easy was the default
+    monkeypatch.setattr(cfgm, "get_pref", lambda n, d=None: store.get(n, d))
+    monkeypatch.setattr(cfgm, "save_pref", lambda n, v: store.__setitem__(n, v))
+    assert ac.load_settings()["easy"] is False
+    ac.save_settings({"easy": True})                                               # the user ticks it: that sticks
+    assert ac.load_settings()["easy"] is True
+
+
 def test_pinch_slider_keeps_the_release_just_above_the_pinch(qapp, monkeypatch):
     from core import air_cursor_ui as acu
     svc, cam, _t = make_service([hand(**POINT)] * 300, monkeypatch)
@@ -1381,3 +1405,96 @@ def test_one_finger_sweep_reaches_the_whole_screen_width():
             pos.setdefault(r["phase"], []).append(c.pos)
     assert np.ptp(np.array(pos["f_lr"], float)[:, 0]) >= 0.95 * 1366
     assert np.ptp(np.array(pos["f_ud"], float)[:, 1]) >= 0.95 * 768
+
+
+# ── window mode: the V-like shape (thumb on ring / little fingertip) held still 2 s (4 Dec 2026) ─────────────────────
+WIN = dict(ext=("index", "middle", "ring", "pinky"), thumb="pinch_pinky")
+OPEN = dict(ext=("index", "middle", "ring", "pinky"), thumb="out")
+
+
+def window_frames(dx=0.0, dy=0.0, hold=70, steps=8, stay=12, after=6, s=0.18):
+    """Touch and hold still (`hold` frames at 30 fps), move the palm dx / dy hand sizes over `steps` frames, stay there
+    `stay` frames, let go."""
+    fr = [hand(**OPEN)] * 4 + [hand(**WIN)] * hold
+    end = dict(cx=0.5 + dx * s / A, cy=0.75 + dy * s)
+    for i in range(1, steps + 1):
+        fr.append(hand(cx=0.5 + dx * s / A * i / steps, cy=0.75 + dy * s * i / steps, **WIN))
+    return fr + [hand(**end, **WIN)] * stay + [hand(**end, **OPEN)] * after
+
+
+@pytest.mark.parametrize("dy,want", [(-0.6, "maximize"), (0.6, "minimize")])
+def test_window_mode_up_maximizes_and_down_minimizes(dy, want):
+    assert kinds(run(ge.GestureEngine(), window_frames(dy=dy))[0]) == ["window_mode", want]
+
+
+def test_window_mode_left_and_right_step_through_windows_and_letting_go_switches():
+    assert kinds(run(ge.GestureEngine(), window_frames(dx=0.8))[0]) == ["window_mode", "switch_step", "switch_step", "switch_end"]
+    evs, _ = run(ge.GestureEngine(), window_frames(dx=-0.4))
+    assert [e.amount for f in evs for e in f if e.kind == "switch_step"] == [-1]
+
+
+def test_a_short_hold_no_movement_or_a_hand_dropping_while_letting_go_does_nothing():
+    assert kinds(run(ge.GestureEngine(), window_frames(hold=45, steps=0, stay=0))[0]) == []          # 1.5 s: never opens
+    assert kinds(run(ge.GestureEngine(), window_frames(steps=0, stay=0))[0]) == ["window_mode", "window_cancel"]
+    # Live test of 4 Dec: the hand fell as the fingers parted and the menu minimized a window. A pick must be held.
+    assert kinds(run(ge.GestureEngine(), window_frames(dy=0.6, steps=3, stay=0))[0]) == ["window_mode", "window_cancel"]
+
+
+def test_losing_the_hand_while_switching_cancels_and_never_leaves_alt_down():
+    fr = window_frames(dx=0.5, after=0) + [None] * 15
+    assert kinds(run(ge.GestureEngine(), fr)[0])[-3:] == ["switch_step", "switch_cancel", "lost"]
+
+
+def test_the_window_menu_never_clicks_moves_or_scrolls():
+    evs, _ = run(ge.GestureEngine(), window_frames(dy=-0.6))
+    opened = next(i for i, f in enumerate(evs) if any(e.kind == "window_mode" for e in f))
+    menu = evs[opened:len(evs) - 5]                      # up to and including the frame it lets go (then the hand is free)
+    assert not [e for f in menu for e in f if e.kind in ("move", "click", "right_click", "drag_start", "scroll")]
+
+def test_controller_holds_alt_only_while_switching_and_always_lets_go():
+    c = cc.CursorController(preview=True, screen=lambda: (1920, 1080), start=(960, 540))
+    E = ge.Event
+    assert c.apply([E("switch_step", amount=1), E("switch_step", amount=1)], 0.0) == ["next window", "next window"]
+    assert c.apply([E("switch_end")], 0.1) == ["switched"]
+    assert c.actions == [("switch", 1), ("switch", 1), ("switch_end",)] and not c._alt
+    c.apply([E("switch_step", amount=-1)], 0.2)
+    c.close()                                                            # Air Cursor stopped mid-switch
+    assert c.actions[-1] == ("alt_up",) and not c._alt
+
+
+def test_no_recording_of_the_users_hand_ever_opens_window_mode():
+    """About 20,000 real frames of pointing, clicking, dragging, scrolling and resting: window mode must never open."""
+    import json
+    from pathlib import Path
+    for fp in sorted((Path(__file__).parent / "fixtures").glob("air_cursor_real_*.json")):
+        d = json.loads(fp.read_text())
+        for steer in ("finger", "hand"):
+            e = ge.GestureEngine(ge.GestureConfig(steer=steer))
+            for r in d["rows"]:
+                h = Hand([tuple(p) for p in r["lm"]], r["side"], r["score"], [tuple(p) for p in r["world"]]) if r["lm"] and r["world"] else None
+                evs = e.update([h] if h else [], r["t"])
+                assert not [x for x in evs if x.kind.startswith(("window", "switch")) or x.kind in ("maximize", "minimize")], (fp.name, r["phase"])
+
+def test_window_mode_never_resizes_the_lock_screen_desktop_or_a_window_without_that_button(monkeypatch):
+    # Found on 4 Dec 2026: with the PC locked, the window in front was the lock screen (Windows.UI.Core.CoreWindow).
+    import win32con, win32gui
+    from core import inputs
+    shown = []
+    monkeypatch.setattr(win32gui, "ShowWindow", lambda h, cmd: shown.append((h, cmd)))
+    monkeypatch.setattr(win32gui, "GetForegroundWindow", lambda: 42)
+    monkeypatch.setattr(win32gui, "GetWindowPlacement", lambda h: (0, win32con.SW_SHOWNORMAL, 0, 0, 0))
+    for cls in ("Windows.UI.Core.CoreWindow", "Progman", "Shell_TrayWnd", "MultitaskingViewFrame"):
+        monkeypatch.setattr(win32gui, "GetClassName", lambda h, c=cls: c)
+        monkeypatch.setattr(win32gui, "GetWindowLong", lambda h, i: win32con.WS_MINIMIZEBOX | win32con.WS_MAXIMIZEBOX)
+        assert inputs.minimize_foreground() is False and inputs.toggle_maximize_foreground() == "", cls
+    monkeypatch.setattr(win32gui, "GetClassName", lambda h: "Notepad")
+    monkeypatch.setattr(win32gui, "GetWindowLong", lambda h, i: 0)                  # a fixed-size dialog: no buttons
+    assert inputs.minimize_foreground() is False and inputs.toggle_maximize_foreground() == ""
+    assert shown == []
+    monkeypatch.setattr(win32gui, "GetWindowLong", lambda h, i: win32con.WS_MINIMIZEBOX | win32con.WS_MAXIMIZEBOX)
+    assert inputs.toggle_maximize_foreground() == "maximize" and inputs.minimize_foreground() is True
+    assert shown == [(42, win32con.SW_MAXIMIZE), (42, win32con.SW_MINIMIZE)]
+    def gone(h):
+        raise win32gui.error(1400, "GetClassName", "Invalid window handle.")
+    monkeypatch.setattr(win32gui, "GetClassName", gone)                             # window closed meanwhile
+    assert inputs.minimize_foreground() is False

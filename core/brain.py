@@ -59,7 +59,8 @@ _LIVE_OR_ACTION = re.compile(
 def needs_tools(text: str) -> bool:
     """A plain knowledge question gets no tools at all: it cannot wander off and act on the PC, and it answers faster."""
     t = text or ""
-    return not _KNOWLEDGE.search(t) or bool(_LIVE_OR_ACTION.search(t))
+    from core.prime.router import discussing_project
+    return not discussing_project(t) and (not _KNOWLEDGE.search(t) or bool(_LIVE_OR_ACTION.search(t)))
 
 
 def looks_hard(text: str) -> bool:
@@ -294,15 +295,31 @@ class Brain:
         return out
 
     def _run_tool(self, name: str, args: dict) -> str:
-        limit = int(tool_runtime.timeout_for(name))
+        from core.operation_guard import interruptible
+        from core.tool_result import ErrorKind, Status, ToolResult
+        limit = tool_runtime.timeout_for(name)
+        deadline = time.monotonic() + limit
+        stopped = threading.Event()
+        def run():
+            with interruptible(stopped):
+                return self.bus.run(name, args)
         ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-        fut = ex.submit(self.bus.run, name, args)
+        future = ex.submit(run)
         try:
-            return str(fut.result(timeout=limit))
-        except concurrent.futures.TimeoutError:
-            return f"The '{name}' tool did not finish within {limit} seconds."
+            while not future.done():
+                if self._cancel.is_set():
+                    stopped.set()
+                    return ToolResult.failure(name, "Cancelled. The tool may have partially completed.",
+                                              ErrorKind.CANCELLED, Status.CANCELLED).as_text()
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    stopped.set()
+                    return ToolResult.failure(name, f"The '{name}' tool did not finish within {limit:g} seconds. Its outcome is unknown.",
+                                              ErrorKind.TIMEOUT, Status.TIMED_OUT).as_text()
+                concurrent.futures.wait((future,), timeout=min(.1, remaining))
+            return ToolResult.from_output(name, future.result()).as_text()
         finally:
-            ex.shutdown(wait=False)
+            ex.shutdown(wait=False, cancel_futures=True)
 
     def remote_intent(self, text: str, capabilities: str) -> dict:
         """Interpret a remote request without memory, tool access or a voice fallback."""
@@ -361,7 +378,9 @@ class Brain:
             spoken, reply, already_spoken = "", "", False
             try:
                 quick = None if specialist else quick_answers.answer(text)
-                routed = None if quick or specialist else (route_command(text) if source == "chat" else None)
+                from core.prime.router import discussing_project
+                discussion = discussing_project(text)
+                routed = None if quick or specialist or discussion else (route_command(text) if source == "chat" else None)
                 if routed and source == "chat":
                     from core.prime.router import RUN_ANALYSIS
                     if RUN_ANALYSIS.match(text):
@@ -370,7 +389,7 @@ class Brain:
                     print("[Brain] instant answer (no model)")
                     reply, spoken = quick, make_spoken(quick)
                 elif routed and self.bus.has(routed[0]):
-                    print(f"[Brain] fast path → {routed[0]} {routed[1]}")
+                    print(f"[Brain] fast path → {routed[0]}")
                     sink.status(f"⚙ {routed[0]}…")
                     raw = self._run_tool(routed[0], routed[1])
                     reply = clean_tool_text(raw) or "Done."
@@ -412,7 +431,7 @@ class Brain:
                     reply = "Okay, stopped."
                 else:
                     print(f"[Brain] ⚠️ {e}")
-                    live = self._ask_live(text, sink)
+                    live = None if discussing_project(text) else self._ask_live(text, sink)
                     if live:
                         reply, already_spoken = live, True
                     else:
@@ -485,6 +504,8 @@ class Brain:
             res = router.chat(messages, tools=tools, hard=hard, need_vision=bool(extra_images and step == 0),
                               stream_cb=filt.feed, cancel=self._cancel)
             shown, spoken = filt.finish()
+            if res.tool_calls and not tools:
+                return "Please describe what you would like explained. No tool was authorized for this question.", ""
             if not res.tool_calls:
                 final = shown or (res.text or "").strip()
                 return "\n\n".join(x for x in (carry, final) if x).strip(), spoken
@@ -494,9 +515,12 @@ class Brain:
             for tc in res.tool_calls:
                 if self._cancel.is_set():
                     raise router.LLMError("cancelled", "cancelled")
-                print(f"[Brain] 🔧 {tc['name']}({str(tc['args'])[:100]})")
+                print(f"[Brain] 🔧 {tc['name']}")
                 sink.status(f"⚙ {tc['name']}…")
                 out = self._run_tool(tc["name"], tc["args"])
+                from core.tool_result import ToolOutput, Status
+                if isinstance(out, ToolOutput) and out.result.status in {Status.CANCELLED, Status.TIMED_OUT, Status.VERIFICATION_REQUIRED}:
+                    return str(out), make_spoken(out)
                 messages.append({"role": "tool", "tool_call_id": tc["id"], "name": tc["name"],
                                  "content": clean_tool_text(out)[:6000] or out[:6000]})
             if shown:

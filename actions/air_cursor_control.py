@@ -68,9 +68,11 @@ def air_cursor(parameters=None, response=None, player=None, session_memory=None)
 TOOL = {
     "name": "air_cursor",
     "description": (
-        "Air Cursor: the user controls the Windows mouse with hand gestures in front of the webcam (point to move, "
-        "thumb-index pinch to click, two pinches to double-click, thumb-middle pinch to right-click, hold the pinch to "
-        "drag, V of two fingers to scroll, open palm to pause). Use for 'enable/start/turn on Air Cursor' (action=start), "
+        "Air Cursor: the user controls the Windows mouse with hand gestures in front of the webcam (point or open hand "
+        "to move, thumb-index pinch to click, two pinches to double-click, pinch and move to drag, thumb-middle pinch to "
+        "right-click, V of two fingers raised or lowered to scroll, the V with the thumb on the ring or little fingertip "
+        "held completely still 2 s opens window mode: then move up / down / sideways and let go to maximize / minimize / "
+        "switch windows). Use for 'enable/start/turn on Air Cursor' (action=start), "
         "'disable/stop Air Cursor' (stop), 'pause/resume Air Cursor', 'calibrate Air Cursor', 'change the cursor "
         "sensitivity / smoothing / speed' (action=set with setting and value: a number or up/down), and 'is Air Cursor "
         "on?' (status). Everything runs on this PC; no camera picture is sent anywhere."),

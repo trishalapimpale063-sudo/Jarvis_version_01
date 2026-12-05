@@ -71,12 +71,15 @@ class PluginRegistry:
 
         def call(params: dict):
             try:
-                return _call_run(rec.run, params, player, session_memory) or "Done."
+                return _call_run(rec.run, params, player, session_memory)
             except Exception as e:
                 self._logger(f"Plugin '{name}' crashed during run(): {e}")
                 traceback.print_exc()
                 return f"Sir, the '{name}' plugin failed: {e}"
-        return invoke(name, parameters, call, {"parameters": rec.parameters})
+        schema = dict(rec.parameters or {})
+        if not schema.get("properties"):
+            schema.setdefault("additionalProperties", True)  # legacy variable-argument plugin
+        return invoke(name, parameters, call, {"name": name, "parameters": schema})
 
     # -- called by ui.py's settings tab to render per-plugin config forms --
     def settings_schemas(self) -> list[dict]:

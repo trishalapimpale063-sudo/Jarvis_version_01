@@ -74,6 +74,64 @@ def mouse_up(button: str = "left") -> None:
     _pg().mouseUp(button=button, _pause=False)
 
 
+def key_down(key: str) -> None:
+    _pg().keyDown(key, _pause=False)
+
+
+def key_up(key: str) -> None:
+    _pg().keyUp(key, _pause=False)
+
+
+# Desktop, taskbar, lock screen, Start / Search, Task View, Alt+Tab: never resized. (A test on 4 Dec 2026 with the PC
+# locked found "Windows Default Lock Screen", a Windows.UI.Core.CoreWindow, in front.)
+_SHELL_CLASSES = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Windows.UI.Core.CoreWindow",
+                  "MultitaskingViewFrame", "XamlExplorerHostIslandWindow", "ForegroundStaging",
+                  "TopLevelWindowForOverflowXamlIsland", "LockScreenBackstopFrame"}
+
+
+def _foreground_app_window(needs_style: int = 0):
+    """The window in front, only if it is an ordinary app window that has the button for this action (the minimize or
+    maximize box): a window without that button is not meant to be resized that way."""
+    import win32con, win32gui
+    try:
+        hwnd = win32gui.GetForegroundWindow()
+        # GetClassName raises for a window that just closed (error 1400): nothing to resize then, and Air Cursor keeps running
+        if not hwnd or win32gui.GetClassName(hwnd) in _SHELL_CLASSES:
+            return None
+        if needs_style and not win32gui.GetWindowLong(hwnd, win32con.GWL_STYLE) & needs_style:
+            return None
+    except Exception:
+        return None
+    return hwnd
+
+
+def minimize_foreground() -> bool:
+    """Air Cursor window mode: minimize the window in front. False when the front is the desktop or taskbar."""
+    import win32con, win32gui
+    hwnd = _foreground_app_window(win32con.WS_MINIMIZEBOX)
+    if hwnd is None:
+        return False
+    try:
+        win32gui.ShowWindow(hwnd, win32con.SW_MINIMIZE)
+    except Exception:
+        return False
+    return True
+
+
+def toggle_maximize_foreground() -> str:
+    """Maximize the window in front, or restore it when it already is. -> "maximize" | "restore" | "" (nothing done)."""
+    import win32con, win32gui
+    hwnd = _foreground_app_window(win32con.WS_MAXIMIZEBOX)
+    if hwnd is None:
+        return ""
+    try:
+        maxed = win32gui.GetWindowPlacement(hwnd)[1] == win32con.SW_SHOWMAXIMIZED
+        win32gui.ShowWindow(hwnd, win32con.SW_RESTORE if maxed else win32con.SW_MAXIMIZE)
+    except Exception:
+        return ""
+    return "restore" if maxed else "maximize"
+
+
 def right_click(x: float | None = None, y: float | None = None, fast: bool = True) -> None:
     click(x, y, button="right", clicks=1, fast=fast)
 

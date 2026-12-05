@@ -108,6 +108,13 @@ def check_plan(obj: dict | None, decls: list[dict]) -> Plan:
             if k not in params or params[k] in (None, ""):
                 if not (tool == "send_message" and k == "platform"):
                     return Plan(problem=f"step {sid} ({tool}) has no {k}")
+        from core.tool_schema import validate
+        from core.tool_runtime import coerce_args
+        schema = (known[tool].get("parameters") or {}).copy()
+        schema.pop("required", None)  # checked above using the legacy default for platform
+        error = validate(coerce_args(known[tool], params), schema, allow_refs=True)
+        if error:
+            return Plan(problem=f"step {sid} ({tool}): {error}")
         steps.append({"step_id": sid, "tool_name": tool, "description": str(s.get("description") or tool)[:200], "parameters": params,
                       "depends_on": dependencies,
                       "condition": condition,
@@ -121,8 +128,23 @@ def check_plan(obj: dict | None, decls: list[dict]) -> Plan:
     problem = graph_problem(parsed)
     if problem:
         return Plan(problem=problem)
+    dependencies = {item.step_id: set(item.depends_on or []) for item in parsed}
     for step, checked in zip(steps, parsed):
         step["depends_on"] = checked.depends_on
+        ancestors = set()
+        pending = list(checked.depends_on or [])
+        while pending:
+            dep = pending.pop()
+            if dep not in ancestors:
+                ancestors.add(dep)
+                pending.extend(dependencies[dep])
+        references = {int(ref) for ref in re.findall(r"\{step_(\d+)\}", json.dumps(step["parameters"]))}
+        if checked.condition:
+            source = checked.condition.get("step")
+            if type(source) is not int or source not in ancestors:
+                return Plan(problem=f"step {checked.step_id} condition requires an earlier dependency")
+        if not references <= ancestors:
+            return Plan(problem=f"step {checked.step_id} references output outside its dependencies")
     return Plan(steps=steps)
 
 

@@ -47,7 +47,7 @@ def _gemini_client():
                 return SimpleNamespace(text=router.ask(contents[0], images=[(buf.getvalue(), "image/png")]))
             from google import genai
             client = genai.Client(api_key=_get_api_key())      # kept in a variable: a client dropped mid-request closes its connection
-            return client.models.generate_content(model="gemini-flash-latest", contents=contents)
+            return client.models.generate_content(model="gemini-2.5-flash", contents=contents)   # "-flash-latest" is gone (404)
 
     return _W()
 

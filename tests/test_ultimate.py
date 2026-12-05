@@ -210,7 +210,8 @@ def test_core_presets_render_with_still_mode_and_static_wallpaper(tmp_path):
     canvas = CoreCanvas(Presentation(), track_tasks=False)
     canvas.resize(390, 340)
     designs = []
-    canvas_presets = [name for name in PRESETS if name != "Original HUD"]
+    from ultimate.preferences import CLAUDE_PRESETS          # these restyle the window and hide the canvas
+    canvas_presets = [name for name in PRESETS if name != "Original HUD" and name not in CLAUDE_PRESETS]
     for name in canvas_presets:
         canvas.configure(replace(Preferences(), preset=name, power='Still'))
         view = canvas.grab().toImage()

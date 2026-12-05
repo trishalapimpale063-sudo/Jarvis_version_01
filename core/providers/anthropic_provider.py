@@ -71,7 +71,7 @@ def _client(key: str, timeout: float):
             c = anthropic.Anthropic(api_key=key, max_retries=1)
             _clients.clear()                                    # one client per key; a new key replaces the old one
             _clients[key] = c
-    return c.with_options(timeout=max(5.0, float(timeout)))
+    return c.with_options(timeout=max(0.001, float(timeout)))
 
 
 # ── messages: JARVIS's neutral shape -> Messages API shape ──────────────────────────────────────────────────────
@@ -180,7 +180,7 @@ def _result(msg):
             text.append(b.text)
         elif b.type == "tool_use":
             calls.append({"id": b.id or f"call_{uuid.uuid4().hex[:8]}", "name": b.name,
-                          "args": b.input if isinstance(b.input, dict) else json.loads(b.input or "{}")})
+                          "args": b.input if isinstance(b.input, dict) else r._parse_args(b.input)})
     return r.LLMResult(text="".join(text), tool_calls=calls, replay={"anthropic_content": raw} if raw else None)
 
 
@@ -201,6 +201,7 @@ def chat(model: str, messages: list[dict], tools=None, stream_cb=None, tier: str
             return _result(client.messages.create(**req))
         with client.messages.stream(**req) as stream:
             for event in stream:
+                r._remaining(timeout)
                 if cancel is not None and cancel.is_set():
                     raise r.LLMError("cancelled", "cancelled", provider=NAME)
                 if event.type == "content_block_delta" and getattr(event.delta, "type", "") == "text_delta":

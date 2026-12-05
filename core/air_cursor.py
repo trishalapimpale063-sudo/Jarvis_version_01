@@ -35,7 +35,9 @@ from core.gesture_engine import GestureConfig, GestureEngine
 _WIN = platform.system() == "Windows"
 
 DEFAULTS = {
-    "easy": True, "reverse_scroll": False, "monitor": "",
+    # Easy mode (4 Dec 2026) moves only for a clean pointing pose and pauses on an open hand; on the user's live camera
+    # test it never moved (0 px) while the original mode tuned on their hand did. Opt-in, not the default.
+    "easy": False, "reverse_scroll": False, "monitor": "",
     "region": [0.18, 0.15, 0.82, 0.70], "sensitivity": 1.0, "speed": 1.0, "smoothing": 0.5,
     "pinch_on": 0.23, "pinch_off": 0.29, "click_max": 1.0, "double_window": 0.6,
     "right_gesture": "thumb_middle", "active_hand": "any", "pause_hold": 0.8, "scroll_gain": 9.0,
@@ -67,9 +69,13 @@ def load_settings() -> dict:
         if version < 3 and not saved.get("calibrated"):
             # Pinch thresholds re-measured on the user's hand (15 Nov 2026); a calibration, when done, keeps its own.
             saved = {k: v for k, v in saved.items() if k not in ("pinch_on", "pinch_off")}
-        if version < 5 and not saved.get("calibrated"):
+        if version < 7:
+            # Easy mode was on by default from 4 Dec 2026 until version 7, so a saved "easy": true is that default, not a choice.
+            saved = {k: v for k, v in saved.items() if k != "easy"}
+        if version < 6 and not saved.get("calibrated"):
             # The pinch slider used to set release = pinch + 0.17 (0.38+): with the user's thumb resting ~0.30-0.35 from
-            # the index, pinches never let go and clicks were lost (live check of 15 Nov 2026).
+            # the index, pinches never let go and clicks were lost (live check of 15 Nov 2026). Version 5 saves could
+            # still hold 0.38: clean() turned the default 0.29 into it (float rounding, fixed 4 Dec 2026).
             try:
                 if float(saved.get("pinch_off", 0)) - float(saved.get("pinch_on", DEFAULTS["pinch_on"])) > 0.1:
                     saved = {**saved, "pinch_off": float(saved.get("pinch_on", DEFAULTS["pinch_on"])) + 0.06}
@@ -79,7 +85,8 @@ def load_settings() -> dict:
     return clean(out)
 
 
-SETTINGS_VERSION = 5                  # 4: "steer" added (older saves have none, so they get finger steering); 5: pinch_off fix
+SETTINGS_VERSION = 7                  # 4: "steer" added (older saves have none, so they get finger steering); 5, 6: pinch_off fix;
+                                      # 7: easy mode off by default
 
 
 def clean(s: dict) -> dict:
@@ -93,8 +100,9 @@ def clean(s: dict) -> dict:
             out[k] = float(min(hi, max(lo, value)))
         except Exception:
             out[k] = DEFAULTS[k]
-    if out["pinch_off"] < out["pinch_on"] + 0.06:
-        out["pinch_off"] = min(LIMITS["pinch_off"][1], out["pinch_on"] + 0.15)
+    # Rounded: 0.23 + 0.06 is 0.29000000000000004, so the default 0.29 used to fail this and became 0.38 (lost clicks).
+    if round(out["pinch_off"], 6) < round(out["pinch_on"] + 0.06, 6):
+        out["pinch_off"] = min(LIMITS["pinch_off"][1], round(out["pinch_on"] + 0.06, 6))
     try:
         r = [float(v) for v in out["region"]]
         if len(r) != 4 or not all(math.isfinite(v) for v in r):

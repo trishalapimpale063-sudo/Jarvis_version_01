@@ -19,22 +19,34 @@ class Route:
 PATTERNS = {agent: re.compile(pattern, re.I) for agent, pattern in {
     "atlas": r"\b(compound interest|cash flow|interest rates?|discounted cash|budget analysis|profit margin|financial|inflation|break.even|investment return)\b",
     "titan": r"\b(start.?up|business (?:idea|model|plan|strategy)|commercial (?:product|viability)|market siz(?:e|ing)|customer segments?|pricing strategy)\b",
-    "forge": r"\b(debug(?:ging)?|traceback|exception|code review|refactor|bug in|software architecture|review (?:my |this )?code)\b",
+    "forge": r"\b(debug(?:ging)?|traceback|exception|(?:python|programming) recursion|code review|refactor|bug in|software architecture|review (?:my |this )?code)\b",
     "oracle": r"\b(research|fact.check|verify (?:this|the) claim|find sources|literature review|scientific papers)\b",
     "nexus": r"\b(trade.offs?|critical review|compare .*strategies|challenge .*assumptions|second opinion|best approach|conflicting findings|decision matrix)\b",
     "athena": r"\b(hyperconjugation|rotational motion|angular (?:velocity|momentum)|derive|ellipse|calculus|quadratic|derivative|photosynthesis|chemistry|newton.s laws?|physics|stoichiometry)\b",
     "quantum": r"\b(csv|dataset|data science|model (?:evaluation|drift)|benchmark models|statistical (?:test|analysis)|data quality|correlation)\b",
     "muse": r"\b(wireframe|user interface|visual identity|design system|color palette|brand identity|design .*?(?:website|interface|dashboard)|ui/ux)\b",
     "sentinel": r"\b(authentication|authorization|permission[s]?|privacy|security audit|security review|defensive security)\b",
-    "chronos": r"\b(milestones?|workflow|project roadmap|plan (?:the )?development|project schedule|coordinate .*project)\b",
+    "chronos": r"\b(milestones?|workflow|project roadmap|(?:exam|study) revision|revision (?:plan|schedule)|plan (?:the )?development|project schedule|coordinate .*project)\b",
 }.items()}
 EXPLICIT = re.compile(r"^(?:@|(?:ask|talk to)\s+)?(" + "|".join(VERSIONS) + r")\b(?:\s*[:,]\s*|\s+|$)(.*)$", re.I | re.S)
 ACTION = re.compile(r"^(?:please\s+)?(?:open|launch|send|delete|move|rename|purchase|buy|install|download|run|execute|email|turn|mute|play|schedule|remind me|show my|save|remember)\b", re.I)
 PREFIX = re.compile(r"^(?:(?:hey|ok)\s+)?jarvis\s*[,!:]\s*", re.I)
+REQUEST_PREFIX = re.compile(r"^(?:please\s+)?(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?", re.I)
+NON_EXECUTION = re.compile(r"\b(?:do\s+not|don['’]t|never|not\s+yet|instead\s+of)\b", re.I)
 BUILD_UI = re.compile(r"\b(?:build|create|implement|develop|make)\b.{0,80}\b(?:ui|user interface|front.?end|web(?:site|page)|dashboard|web app|interface prototype)\b", re.I)
 HEAVY = re.compile(r"^heavy(?: mode)?\s*[:,]|\b(?:comprehensive|multi.stage|deep research|full report|detailed report|audit (?:the|my|this) (?:repository|codebase)|question bank|feasibility report)\b", re.I)
 PROJECT_LIST = {"what tasks are running","list tasks","list projects","show projects","what projects are running"}
 RUN_ANALYSIS = re.compile(r"^run (?:an? )?(?:statistical analysis|data analysis)\b", re.I)
+
+
+def wants_ui(text):
+    command = REQUEST_PREFIX.sub("", PREFIX.sub("", text.strip()))
+    return (not NON_EXECUTION.search(command) and BUILD_UI.match(command) is not None
+            and not re.match(r"^(?:build|make|create|develop) (?:a |an |the )?(?:guide|tutorial|plan|list|explanation)\b", command, re.I))
+
+
+def discussing_project(text):
+    return bool(BUILD_UI.search(text) and not wants_ui(text))
 
 
 def project_route(text):
@@ -42,9 +54,12 @@ def project_route(text):
     q = PREFIX.sub("", text.strip())
     if not q or len(q) > 8000 or ACTION.search(q) and not re.match(r"^run (?:an? )?(?:analysis|audit|statistical analysis)\b", q, re.I):
         return None
-    if BUILD_UI.search(q):
+    command = REQUEST_PREFIX.sub("", q)
+    if NON_EXECUTION.search(q) or re.match(r"^(?:how|why|what|when|where|if|explain|discuss|describe|should|is|could|can|would|teach)\b", command, re.I):
+        return None
+    if wants_ui(q):
         return Route("project", ("chronos", "muse", "forge", "sentinel"), q)
-    if HEAVY.search(q):
+    if HEAVY.search(q) and re.match(r"^(?:heavy|write|prepare|create|produce|generate|audit|analy[sz]e|research|run|build|make|give|develop|design|plan|comprehensive|deep research)\b", command, re.I):
         query = re.sub(r"^heavy(?: mode)?\s*[:,]\s*", "", q, flags=re.I)
         agents = [a for a, pattern in PATTERNS.items() if pattern.search(query)]
         if re.search(r"repository|codebase", query, re.I) and "forge" not in agents:
@@ -108,6 +123,11 @@ def classify(text, *, desktop_checked=False):
     project = project_route(q)
     if project:
         return project
+    language = {"athena": r"(?:गणित|बीजगणित|ಗಣಿತ|ಬೀಜಗಣಿತ)", "chronos": r"(?:पढ़ाई की योजना|अध्ययन योजना|ಓದುವ ವೇಳಾಪಟ್ಟಿ)",
+                "forge": r"(?:recursion (?:समझाओ|समझाइए|ವಿವರಿಸಿ|samjhao))"}
+    for name, pattern in language.items():
+        if re.search(pattern, q, re.I):
+            return Route("C" if name != "chronos" else "E", (name,), q)
     if RUN_ANALYSIS.match(q):
         return Route("C", ("quantum",), q)
     if ACTION.search(q) or (not desktop_checked and desktop_route(q)):

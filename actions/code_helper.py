@@ -1,3 +1,6 @@
+from core.process_result import build_failed, build_outcome, run_process
+from core.tool_result import ErrorKind, ToolResult
+import hashlib
 import subprocess
 import sys
 import json
@@ -15,7 +18,7 @@ BASE_DIR           = get_base_dir()
 API_CONFIG_PATH    = BASE_DIR / "config" / "api_keys.json"
 DESKTOP            = Path.home() / "Desktop"
 MAX_BUILD_ATTEMPTS = 3
-GEMINI_MODEL       = "gemini-flash-latest"
+GEMINI_MODEL       = "gemini-2.5-flash"      # "gemini-flash-latest" no longer exists in the API (404)
 
 
 def _get_api_key() -> str:
@@ -94,7 +97,7 @@ _run_ok: dict[str, float] = {}
 
 def _may_run(path: Path, why: str) -> bool:
     """Running a program is the user's decision: they are asked once per file, and the answer lasts ten minutes."""
-    key = str(path.resolve()).lower()
+    key = str(path.resolve()).lower() + ":" + hashlib.sha256(path.read_bytes()).hexdigest()
     if time.monotonic() < _run_ok.get(key, 0.0):
         return True
     from core import confirm
@@ -240,30 +243,11 @@ def _run_file(path: Path, args: list, timeout: int) -> str:
     }
     interp = interpreters.get(path.suffix.lower())
     if not interp:
-        return f"No interpreter for {path.suffix}."
+        return ToolResult.failure("code_helper", f"No interpreter for {path.suffix}.", ErrorKind.NOT_FOUND, changed_state=False).as_text()
     if not _may_run(path, "This runs a program on this computer. If JARVIS just wrote it, the code came from an AI model and has not been reviewed."):
-        return "Not run: nobody allowed it on the confirmation card."
+        return ToolResult.failure("code_helper", "Not run: nobody allowed it on the confirmation card.", ErrorKind.PERMISSION, changed_state=False).as_text()
 
-    try:
-        result = subprocess.run(
-            interp + [str(path)] + (args or []),
-            capture_output=True, text=True,
-            encoding="utf-8", errors="replace",
-            timeout=timeout, cwd=str(path.parent)
-        )
-        output = result.stdout.strip()
-        error  = result.stderr.strip()
-        parts  = []
-        if output: parts.append(f"Output:\n{output}")
-        if error:  parts.append(f"Stderr:\n{error}")
-        return "\n\n".join(parts) if parts else "Executed with no output."
-
-    except subprocess.TimeoutExpired:
-        return f"Timed out after {timeout}s."
-    except FileNotFoundError:
-        return f"Interpreter not found: {interp[0]}."
-    except Exception as e:
-        return f"Execution error: {e}"
+    return run_process("code_helper", interp + [str(path)] + (args or []), path.parent, timeout)
 
 
 def _build(description, language, output_path, args, timeout, speak=None, player=None) -> str:
@@ -291,25 +275,14 @@ def _build(description, language, output_path, args, timeout, speak=None, player
 
         last_output = _run_file(path, args, timeout)
 
-        # Written but not run, or still running when time was up: neither is a working program.
-        if last_output.startswith("Not run"):
-            msg = f"NOT VERIFIED: the code is written to {path}, but it was not run because nobody allowed it."
-            if speak: speak(msg)
-            return msg
-        if last_output.startswith("Timed out"):
-            msg = f"NOT VERIFIED: the code at {path} was still running after {timeout} seconds, so I cannot say whether it works."
-            if speak: speak(msg)
-            return msg
+        outcome = build_outcome("code_helper", last_output, path)
+        if outcome is not None:
+            if speak:
+                speak(outcome)
+            return outcome
 
-        if not _has_error(last_output):
-            msg = (
-                f"Build complete, sir. "
-                f"The code is working after {attempt} attempt{'s' if attempt > 1 else ''}. "
-                f"Saved to {path}."
-            )
-            if speak: speak(msg)
-            return f"{msg}\n\nOutput:\n{last_output}"
-
+        if attempt == MAX_BUILD_ATTEMPTS:
+            break
         print(f"[Code] ⚠️ Error on attempt {attempt}, fixing...")
         if player:
             player.write_log(f"[Code] Fixing (attempt {attempt})...")
@@ -327,7 +300,7 @@ def _build(description, language, output_path, args, timeout, speak=None, player
         f"The last error was: {last_output[:200]}"
     )
     if speak: speak(msg)
-    return f"{msg}\n\nLast code saved to: {path}"
+    return build_failed("code_helper", last_output, f"{msg}\n\nLast code saved to: {path}")
 
 def _write_action(description, language, output_path, player) -> str:
     if not description:
@@ -530,7 +503,7 @@ Be specific and actionable. If you see an error message, quote it exactly."""
         ]
 
         response = client.models.generate_content(
-            model="gemini-flash-latest",
+            model=GEMINI_MODEL,
             contents=contents,
         )
 

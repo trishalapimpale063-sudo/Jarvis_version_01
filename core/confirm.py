@@ -154,7 +154,8 @@ def request(key: str, title: str, detail: str, run: Callable[[], str], on_done: 
     if not asks() and not always:
         _log(f"SYS: {title.rstrip('?')} — doing it now")
         try:
-            return str(run() or "Done.")
+            from core.tool_result import ToolResult
+            return ToolResult.from_output("confirmation", run()).as_text()
         except Exception as e:
             print(f"[Confirm] {title} failed: {type(e).__name__}: {e}")
             return f"Could not finish it: {e}"
@@ -290,9 +291,10 @@ def resolve(accepted: bool) -> None:
             if p.cancelled is not None and p.cancelled():
                 _finish(p, False, "The task was stopped. Nothing was done.")
                 return
-            result = p.run() or "Done."
+            from core.tool_result import ToolResult
+            result = ToolResult.from_output("confirmation", p.run()).as_text()
             _log(f"SYS: Confirmed — {p.title}. {result}")
-            _finish(p, True, str(result))
+            _finish(p, True, result)
         except Exception as e:
             _log(f"ERR: {p.title} failed — {e}")
             _finish(p, True, f"Could not finish it: {e}")

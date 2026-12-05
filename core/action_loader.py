@@ -71,7 +71,7 @@ class ActionRegistry:
 
     # -- called by main.py from _execute_tool --
     def run(self, name: str, parameters: dict, ctx: dict | None = None) -> str:
-        return self.execute(name, parameters, ctx).output
+        return self.execute(name, parameters, ctx).as_text()
 
     def execute(self, name: str, parameters: dict, ctx: dict | None = None):
         """The structured form of run(). Every route to an action (voice, chat, tasks) arrives here."""
@@ -83,7 +83,7 @@ class ActionRegistry:
 
         def call(params: dict):
             try:
-                return _call_handler(rec.handler, params, ctx or {}) or "Done."
+                return _call_handler(rec.handler, params, ctx or {})
             except Exception as e:
                 self._logger(f"Action '{name}' crashed during run(): {e}")
                 traceback.print_exc()

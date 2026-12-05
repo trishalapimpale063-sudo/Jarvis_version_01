@@ -1459,7 +1459,8 @@ class JarvisLive:
             if (isinstance(r, dict) and not r.get("silent") and fc.name not in ("shutdown_jarvis", "mute_assistant")
                     and "[ASK_USER]" not in str(r.get("result", "")) and "[SPEAK_THIS]" not in str(r.get("result", ""))
                     and "[TEACH_MODE]" not in str(r.get("result", ""))):     # a lesson: the user acts next, not JARVIS
-                _status, _ = _classify_tool_text(str(r.get("result", "")), fc.name)
+                _status = (_ToolStatus(r["status"]) if "status" in r
+                           else _classify_tool_text(str(r.get("result", "")), fc.name)[0])
                 if _status == _ToolStatus.SUCCESS:
                     r["result"] = (f"{r.get('result', '')}\n[NEXT: if the user's request has further steps, "
                                    "make the next tool call NOW. Do not stop, narrate or ask permission until "
@@ -1479,9 +1480,26 @@ class JarvisLive:
 
     async def _execute_tool_inner(self, fc) -> types.FunctionResponse:
         name = fc.name
-        args = dict(fc.args or {})
+        from collections.abc import Mapping
+        from core.tool_runtime import coerce_args
+        from core.tool_schema import validate
+        from core.prime.router import discussing_project
+        raw = fc.args
+        if raw is not None and not isinstance(raw, Mapping):
+            return types.FunctionResponse(id=fc.id, name=name, response={"result": "Invalid tool arguments.", "status": "failed"})
+        args = dict(raw or {})
+        declaration = next((d for d in TOOL_DECLARATIONS if d["name"] == name), None)
+        if declaration:
+            args = coerce_args(declaration, args)
+            schema = {**declaration.get("parameters", {}), "additionalProperties": False}
+            error = validate(args, schema)
+            if error:
+                return types.FunctionResponse(id=fc.id, name=name, response={"result": "Invalid tool call. " + error, "status": "failed"})
+        question = getattr(self, "_prime_voice_question", "")
+        if question and discussing_project(question) and name != "consult_specialists":
+            return types.FunctionResponse(id=fc.id, name=name, response={"result": "Answer the project question in words.", "status": "needs_input"})
 
-        print(f"[JARVIS] 🔧 {name}  {args}")
+        print(f"[JARVIS] 🔧 {name}")
         self._pipeline_stage("10", "TOOL_EXECUTION_STARTED", f"name={name}")
         self.ui.set_state("THINKING")
 
@@ -1669,11 +1687,13 @@ class JarvisLive:
         if not self.ui.muted:
             self.ui.set_state("LISTENING")
 
-        print(f"[JARVIS] 📤 {name} → {str(result)[:80]}")
+        print(f"[JARVIS] Tool completed: {name}")
         self._pipeline_stage("11", "TOOL_EXECUTION_COMPLETED", f"name={name} chars={len(str(result))}")
         return types.FunctionResponse(
             id=fc.id, name=name,
-            response={"result": result}
+            response=({"result": str(result), "status": result.result.status.value,
+                       "verification_status": result.result.verification_status, "exit_code": result.result.exit_code}
+                      if hasattr(result, "result") and hasattr(result.result, "status") else {"result": result})
         )
 
     async def _transmit_push_audio(self, session, take):
@@ -2846,7 +2866,7 @@ class JarvisLive:
             client = _genai.Client(api_key=_get_api_key())
             resp   = await asyncio.to_thread(
                 client.models.generate_content,
-                model="gemini-flash-latest",
+                model="gemini-2.5-flash",        # "gemini-flash-latest" is gone from the API (404, 4 Dec 2026 log)
                 contents=prompt,
             )
             summary = (resp.text or "").strip()
@@ -2994,7 +3014,12 @@ class JarvisLive:
                     await self._inject_text(text)
                     self.ui.write_log(f"[Web]: {text}")
                 else:
-                    print(f"[Dashboard] Dropped command (no session): {text}")
+                    # Voice is reconnecting: answer with the text brain instead of dropping the phone's command.
+                    # "popup", not "chat": a typed yes/no in chat confirms actions, and that must stay on this PC.
+                    self.ui.write_log(f"[Web]: {text}")
+                    reply = await asyncio.to_thread(self._brain.handle, text, source="popup")
+                    await self._dashboard.broadcast({"type": "log", "speaker": "jarvis", "text": reply or "Done.",
+                                                     "ts": datetime.now().isoformat()})
             except asyncio.TimeoutError:
                 pass
             except Exception as e:

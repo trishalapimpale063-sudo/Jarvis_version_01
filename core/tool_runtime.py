@@ -16,6 +16,7 @@ from typing import Callable
 
 from core import audit, confirm, permissions
 from core.permissions import Level
+from core.tool_schema import validate
 from core.tool_result import ErrorKind, Status, ToolResult
 
 DUPLICATE_WINDOW = 60.0
@@ -115,7 +116,17 @@ def coerce_args(decl: dict | None, args: dict) -> dict:
 
 
 def invoke(name: str, args: dict | None, call: Callable[[dict], object], decl: dict | None = None) -> ToolResult:
-    params = coerce_args(decl, dict(args or {}))
+    if not isinstance(name, str) or not name.strip() or (decl and decl.get("name", name) != name):
+        return ToolResult.failure(str(name), "Unknown or mismatched tool name.", ErrorKind.VALIDATION)
+    if args is not None and not isinstance(args, dict):
+        return ToolResult.failure(name, "Tool arguments must be an object.", ErrorKind.VALIDATION)
+    params = coerce_args(decl, args or {})
+    schema = (decl or {}).get("parameters", {})
+    # The permissions module also knows alternative argument forms for legacy tools.
+    required = schema.get("required", [])
+    error = validate(params, {**schema, "required": permissions.missing_required(name, required, params)})
+    if error:
+        return ToolResult.failure(name, f"I did not run {name}: {error} Please specify valid arguments.", ErrorKind.VALIDATION)
     level, reason = permissions.classify(name, params)
     held = teach_gate(name, params)
     if held:                                     # Teach Mode is recording the user's own demonstration: watch, do not act
@@ -199,7 +210,13 @@ def _run_checked(name: str, params: dict, call, level, fp: str) -> ToolResult:
 
 def _run(name: str, params: dict, call, level) -> ToolResult:
     try:
-        return ToolResult.from_output(name, call(params), level=int(level))
+        from core.operation_guard import exclusive, cancelled
+        with exclusive(name in UI_TOOLS or (name != "task_executor" and level >= Level.MODIFY)):
+            if cancelled():
+                return ToolResult.failure(name, "Cancelled before dispatch.", ErrorKind.CANCELLED, Status.CANCELLED)
+            return ToolResult.from_output(name, call(params), level=int(level))
+    except BlockingIOError as exc:
+        return ToolResult.failure(name, str(exc), ErrorKind.LOCKED, Status.VERIFICATION_REQUIRED)
     except Exception as e:
         print(f"[ToolRuntime] {name} crashed: {type(e).__name__}: {e}")
         return ToolResult.failure(name, f"Tool '{name}' failed: {e}", ErrorKind.CRASH, level=int(level))

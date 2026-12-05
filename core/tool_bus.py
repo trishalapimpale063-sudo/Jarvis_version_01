@@ -104,19 +104,21 @@ class ToolBus:
 
     # ── execution (synchronous — call from worker threads) ──────────────────
     def run(self, name: str, args: dict | None = None, ctx: dict | None = None) -> str:
-        return self.execute(name, args, ctx).output
+        return self.execute(name, args, ctx).as_text()
 
     def execute(self, name: str, args: dict | None = None, ctx: dict | None = None):
         """Run one tool and say what really happened (core/tool_result.py)."""
         from core.tool_result import ErrorKind, ToolResult
         from core.tool_runtime import invoke
-        args = dict(args or {})
+        if args is not None and not isinstance(args, dict):
+            return ToolResult.failure(name, "Tool arguments must be an object.", ErrorKind.VALIDATION)
+        args = args or {}
         merged = {**self.ctx_factory(), **(ctx or {})}
         try:
             decl = next((d for d in self.inline_decls if d["name"] == name), None)
             if self.inline_handler is not None and decl is not None:
                 res = invoke(name, args, lambda p: self.inline_handler(name, p), decl)
-                if res.output != "Done.":                    # the handler returned None: not one of its synchronous tools
+                if not res.data.get("empty_result"):                    # the handler returned None: not one of its synchronous tools
                     return res
             if self.action_registry is not None and self.action_registry.has(name):
                 if hasattr(self.action_registry, "execute"):

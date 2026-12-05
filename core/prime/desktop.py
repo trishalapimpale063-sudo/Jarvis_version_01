@@ -7,6 +7,11 @@ from .synthesis import answer
 
 
 async def consult(text, cancel, *, agent=None, scope=None, desktop_checked=False, host=None):
+    if not agent and not scope:
+        from core.quick_answers import direct_study_answer
+        direct = direct_study_answer(text)
+        if direct:
+            return direct
     if host is None:
         from .projects import command
         project = command(text, agent=agent, scope=scope)

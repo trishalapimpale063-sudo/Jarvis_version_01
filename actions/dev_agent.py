@@ -1,3 +1,6 @@
+from core.process_result import build_failed, build_outcome, run_process
+from core.tool_result import ErrorKind, ToolResult
+
 import shutil
 import subprocess
 import sys
@@ -17,8 +20,8 @@ BASE_DIR         = get_base_dir()
 API_CONFIG_PATH  = BASE_DIR / "config" / "api_keys.json"
 PROJECTS_DIR     = Path.home() / "Desktop" / "JarvisProjects"
 MAX_FIX_ATTEMPTS = 5
-MODEL_PLANNER    = "gemini-flash-latest"
-MODEL_WRITER     = "gemini-flash-latest"
+MODEL_PLANNER    = "gemini-2.5-flash"      # "gemini-flash-latest" no longer exists in the API (404)
+MODEL_WRITER     = "gemini-2.5-flash"
 
 def _get_api_key() -> str:
     with open(API_CONFIG_PATH, "r", encoding="utf-8") as f:
@@ -306,37 +309,13 @@ def _open_vscode(project_dir: Path) -> bool:
     return False
 
 def _run_project(run_command: str, project_dir: Path, timeout: int = 30) -> str:
-    print(f"[DevAgent] 🚀 Running: {run_command}")
-    try:
-        parts = run_command.split()
-        if parts[0].lower() == "python":
-            parts[0] = sys.executable
+    parts = run_command.split()
+    if not parts:
+        return ToolResult.failure("dev_agent", "Missing run command.", ErrorKind.VALIDATION).as_text()
+    if parts[0].lower() == "python":
+        parts[0] = sys.executable
+    return run_process("dev_agent", parts, project_dir, timeout)
 
-        result = subprocess.run(
-            parts,
-            capture_output=True, text=True,
-            encoding="utf-8", errors="replace",
-            timeout=timeout,
-            cwd=str(project_dir)
-        )
-
-        stdout = result.stdout.strip()
-        stderr = result.stderr.strip()
-
-        combined_parts = []
-        if stdout:
-            combined_parts.append(f"STDOUT:\n{stdout}")
-        if stderr:
-            combined_parts.append(f"STDERR:\n{stderr}")
-
-        return "\n\n".join(combined_parts) if combined_parts else "Ran with no output."
-
-    except subprocess.TimeoutExpired:
-        return f"Timed out after {timeout}s — long-running app (server/GUI) is likely working."
-    except FileNotFoundError as e:
-        return f"Command not found: {e}"
-    except Exception as e:
-        return f"Run error: {e}"
 
 def _try_auto_install(error_output: str, project_dir: Path) -> bool:
     """If there is a ModuleNotFoundError, tries to auto-install the missing package."""
@@ -537,7 +516,7 @@ def _build_project(
     _open_vscode(project_dir)
 
     if not _allowed("dev_run", f"Run the generated project '{proj_name}'?", f"The code was written by an AI model and has not been reviewed.\nFolder: {project_dir}\nCommand: {run_command}"):
-        msg = f"Project '{proj_name}' is written but NOT VERIFIED: it was not run because nobody allowed it. Saved to: {project_dir}"
+        msg = f"NOT VERIFIED: project '{proj_name}' is written; it was not run because nobody allowed it. Saved to: {project_dir}"
         if speak: speak(msg)
         return msg
 
@@ -546,23 +525,16 @@ def _build_project(
 
     for attempt in range(1, MAX_FIX_ATTEMPTS + 1):
         log(f"Running project (attempt {attempt}/{MAX_FIX_ATTEMPTS})...")
+        if attempt > 1 and not _allowed("dev_rerun", "Run the revised project?", str(project_dir)):
+            return "NOT VERIFIED: the revised project was not run."
         last_output = _run_project(run_command, project_dir, timeout)
         log(f"Output preview: {last_output[:150]}")
 
-        if last_output.startswith("Timed out"):
-            msg = (f"NOT VERIFIED: '{proj_name}' started and was still running after {timeout} seconds with no error so far. "
-                   f"A server or window app does that, but I cannot confirm it works. Saved to: {project_dir}")
-            if speak: speak(msg)
-            return f"{msg}\n\nOutput:\n{last_output}"
-
-        if not _has_error(last_output, run_command):
-            msg = (
-                f"Project '{proj_name}' is working, sir. "
-                f"Built in {attempt} attempt{'s' if attempt > 1 else ''}. "
-                f"Saved to: {project_dir}"
-            )
-            if speak: speak(msg)
-            return f"{msg}\n\nOutput:\n{last_output}"
+        outcome = build_outcome("dev_agent", last_output, project_dir)
+        if outcome is not None:
+            if speak:
+                speak(outcome)
+            return outcome
 
         if attempt == MAX_FIX_ATTEMPTS:
             break
@@ -592,7 +564,7 @@ def _build_project(
         except RateLimitError:
             msg = "Rate limit reached during fix. Project saved, check it manually in VSCode."
             if speak: speak(msg)
-            return msg
+            return build_failed("dev_agent", last_output, msg)
         except Exception as e:
             log(f"Fix step failed: {e}")
 
@@ -601,7 +573,7 @@ def _build_project(
         f"Project is saved at {project_dir} — open it in VSCode and check manually."
     )
     if speak: speak(msg)
-    return f"{msg}\n\nLast error:\n{last_output[:600]}"
+    return build_failed("dev_agent", last_output, f"{msg}\n\nLast error:\n{last_output[:600]}")
 
 
 def dev_agent(

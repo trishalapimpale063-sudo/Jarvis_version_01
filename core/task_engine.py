@@ -26,7 +26,8 @@ from core import computer_observer
 from core import confirm
 from core import permissions
 from core import tool_runtime
-from core.tool_result import Status, classify as classify_output, says_failed
+from core.operation_guard import exclusive, interruptible
+from core.tool_result import ToolResult, Status, classify as classify_output, says_failed
 
 
 def output_says_failed(output: str, tool: str = "") -> bool:
@@ -335,15 +336,23 @@ class TaskExecutionEngine:
 
         task_id = getattr(context, "task_id", "") or ""
 
+        stopped = threading.Event()
+
         def work():
-            confirm.set_continuation(continuation, cancel.is_set if cancel is not None else None)
+            confirm.set_continuation(continuation, lambda: stopped.is_set() or (cancel and cancel.is_set()))
             try:                                   # the Self-Healing Agent's ledger and stop button follow this step
                 from core.self_healing.recovery_manager import context as _sh_context
                 _sh_context(task_id, str(step.step_id), cancel)
             except Exception:
                 pass
             try:
-                box["out"] = run_fn(step.tool_name, interpolated_params) or "Done."
+                with exclusive(step.tool_name not in tool_runtime.PARALLEL_SAFE and step.tool_name not in {"task_executor", "prime_review"}), interruptible(stopped):
+                    if stopped.is_set() or (cancel and cancel.is_set()):
+                        box["out"] = "Cancelled before dispatch."
+                    else:
+                        box["out"] = run_fn(step.tool_name, interpolated_params)
+            except BlockingIOError as exc:
+                box["out"] = ToolResult(step.tool_name, Status.VERIFICATION_REQUIRED, str(exc))
             except Exception as e:
                 box["out"] = f"Execution error: {e}"
             finally:
@@ -355,17 +364,23 @@ class TaskExecutionEngine:
         while worker.is_alive():
             worker.join(0.05)
             if cancel is not None and cancel.is_set() and worker.is_alive():
+                stopped.set()
                 res = StepResult(step.step_id, step.tool_name, step.description, False, "Stopped on request while this step was running; it may have partly happened.",
-                                 error="Cancelled during this step.", status=Status.CANCELLED.value)
+                                 observed_state={"outcome_unknown": True}, error="Cancelled during this step.", status=Status.CANCELLED.value)
                 context.history.append(res)
                 return res
             if time.monotonic() > end and worker.is_alive():
                 timed_out = True
                 break
-        output = str(box.get("out") or f"The step did not finish within {limit:.0f} seconds.")
-        status, _kind = classify_output(output, step.tool_name)
         if timed_out:
-            status = Status.TIMED_OUT
+            stopped.set()
+            res = StepResult(step.step_id, step.tool_name, step.description, False,
+                             f"The step did not finish within {limit:g} seconds. Its outcome is unknown.",
+                             observed_state={"outcome_unknown": True}, error="Timed out.", status=Status.TIMED_OUT.value)
+            context.history.append(res)
+            return res
+        result = ToolResult.from_output(step.tool_name, box.get("out"))
+        output, status = result.output, result.status
 
         if status == Status.CONFIRMATION_REQUIRED:
             res = StepResult(step.step_id, step.tool_name, step.description, False, output, observed_state={"confirmation_pending": True}, status=status.value)
@@ -571,7 +586,8 @@ class TaskExecutionEngine:
         while True:
             res = self.execute_step(s, run.context, runner=run.runner, cancel=run.cancel, continuation=resumed)
             # Only something that cannot have reached the outside world is tried again.
-            if res.status in (Status.FAILED.value, Status.TIMED_OUT.value) and attempt < s.retries and level != permissions.Level.EXTERNAL and not run.cancel.is_set():
+            if (res.status == Status.FAILED.value and attempt < s.retries and level != permissions.Level.EXTERNAL
+                    and not run.cancel.is_set()):
                 attempt += 1
                 self._log(f"Step {s.step_id} failed; retry {attempt} of {s.retries}.")
                 time.sleep(0.4 * attempt)
@@ -585,7 +601,7 @@ class TaskExecutionEngine:
                 run.state[s.step_id] = WAITING
             elif res.status == Status.SUCCESS.value:
                 run.state[s.step_id] = DONE
-            elif res.status == Status.VERIFICATION_REQUIRED.value:
+            elif res.status == Status.VERIFICATION_REQUIRED.value or res.observed_state.get("outcome_unknown"):
                 run.state[s.step_id] = UNKNOWN
             else:
                 run.state[s.step_id] = FAILED
@@ -751,7 +767,7 @@ class TaskExecutionEngine:
     def resume(self, task_id: str, runner: Optional[Callable[[str, dict], str]] = None) -> dict[str, Any]:
         """Continue an interrupted task from its last checkpoint.
 
-        A step that was running when the task stopped may or may not have happened. Reads and reversible steps run again;
+        A step that was running when the task stopped may or may not have happened. Only reads may run again;
         one that could have sent something is left for the person, because sending it twice is worse than stopping."""
         path = CHECKPOINT_DIR / f"{task_id}.json"
         try:
@@ -774,7 +790,7 @@ class TaskExecutionEngine:
         for s in steps:
             st = d["state"].get(str(s.step_id), PENDING)
             level, _ = permissions.classify(s.tool_name, run.context.interpolate_params(s.parameters))
-            if st == RUNNING and level == permissions.Level.EXTERNAL:
+            if st == RUNNING and level >= permissions.Level.MODIFY:
                 st = UNKNOWN
                 run.results[s.step_id] = StepResult(s.step_id, s.tool_name, s.description, False, "", error="This step was running when the task stopped. I cannot tell whether it went through, so I did not repeat it. Please check.",
                                                     status=Status.VERIFICATION_REQUIRED.value)

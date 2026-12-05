@@ -241,6 +241,7 @@ class CursorController:
         self._lock_at: Optional[tuple[float, float]] = None
         self._glide: Optional[_Glide] = None
         self._trail: list[tuple[float, float, float]] = []   # relative: recent (t, x, y) pointer positions, for the rewind
+        self._alt = False                                   # window mode is holding Alt down (Alt+Tab switcher open)
         self.double_click_ms = _double_click_ms()
         self.apply_smoothing()
 
@@ -384,10 +385,11 @@ class CursorController:
         self._trail.clear()
 
     # ── doing it ─────────────────────────────────────────────────────────────
-    def _do(self, name: str, *args) -> None:
+    def _do(self, name: str, *args):
         if self.preview:
             self.actions.append((name,) + tuple(args))
-            return
+            self._alt = name == "switch" or (self._alt and name not in ("switch_end", "switch_cancel"))
+            return "maximize" if name == "maximize" else (True if name == "minimize" else None)
         from core import inputs
         if name == "move":
             if self._glide is None:
@@ -409,6 +411,25 @@ class CursorController:
             inputs.right_click(*args, fast=True)
         elif name == "scroll":
             inputs.scroll(args[0], fast=True)
+        elif name == "switch":                       # window mode: Alt stays down so the Windows switcher stays open
+            if not self._alt:
+                inputs.key_down("alt")
+                self._alt = True
+            inputs.press("shift+tab" if args[0] < 0 else "tab")
+        elif name in ("switch_end", "switch_cancel"):
+            if name == "switch_cancel" and self._alt:
+                inputs.press("esc")
+            self._release_alt()
+        elif name == "maximize":
+            return inputs.toggle_maximize_foreground() or None
+        elif name == "minimize":
+            return inputs.minimize_foreground() or None
+
+    def _release_alt(self) -> None:
+        if self._alt:
+            self._alt = False
+            from core import inputs
+            inputs.key_up("alt")
 
     def _snap(self) -> None:
         if self._glide is not None:
@@ -483,12 +504,34 @@ class CursorController:
                 elif k == "scroll":
                     self._do("scroll", e.amount)
                     done.append(f"scroll {'up' if e.amount > 0 else 'down'}")
+                elif k == "window_mode":
+                    done.append("window mode")
+                elif k in ("maximize", "minimize"):
+                    r = self._do(k)
+                    done.append({"maximize": "maximize", "restore": "restore"}.get(r, "minimize") if r else "no window")
+                elif k == "switch_step":
+                    self._do("switch", e.amount)
+                    done.append("next window" if e.amount > 0 else "previous window")
+                elif k in ("switch_end", "switch_cancel"):
+                    self._do(k)
+                    done.append("switched" if k == "switch_end" else "cancelled")
+                elif k == "window_cancel":
+                    done.append("cancelled")
                 elif k in ("lost", "pause"):
                     self.release()
         return done
 
     def release(self) -> None:
-        """Let go of the left button if this controller pressed it. Never raises."""
+        """Let go of the left button (and Alt) if this controller pressed it. Never raises."""
+        if self._alt:
+            try:
+                if self.preview:
+                    self.actions.append(("alt_up",))
+                    self._alt = False
+                else:
+                    self._release_alt()
+            except Exception:
+                self._alt = False
         if self.dragging:
             try:
                 self._do("up")

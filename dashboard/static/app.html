@@ -210,8 +210,9 @@
     const _wsUrl   = `${_wsProto}://${location.host}/ws?token=${encodeURIComponent(_authToken)}`;
     const ws       = new WebSocket(_wsUrl);
 
-    ws.onopen    = () => { sys('Remote session active.'); toast('Connected to JARVIS'); };
-    ws.onclose   = () => sys('Connection lost — refresh to reconnect.');
+    // The pill used to say "Connecting" until JARVIS next woke or slept, so a working link looked broken.
+    ws.onopen    = () => { pill.className = 'pill on'; stTxt.textContent = 'Online'; sys('Remote session active.'); toast('Connected to JARVIS'); };
+    ws.onclose   = () => { pill.className = 'pill'; stTxt.textContent = 'Offline'; sys('Connection lost — refresh to reconnect.'); };
     ws.onerror   = () => sys('Connection error.');
     ws.onmessage = (e) => {
       const m = JSON.parse(e.data);

@@ -23,6 +23,9 @@ asyncio loop that owns the Gemini Live socket.
 """
 from __future__ import annotations
 
+from contextvars import ContextVar
+from functools import wraps
+import math
 import hashlib
 import json
 import re
@@ -47,6 +50,31 @@ ENDPOINTS = {
 }
 CACHE_TTL = 12 * 3600
 CONNECT_TIMEOUT = 8.0
+_request_deadline = ContextVar("jarvis_model_deadline", default=None)
+
+
+def _within_budget(call):
+    @wraps(call)
+    def bounded(*args, **kwargs):
+        seconds = float(kwargs.get("timeout", 90.0))
+        limit = TASK_PROFILES.get(kwargs.get("task") or "", {}).get("limit")
+        if not math.isfinite(seconds) or seconds <= 0:
+            raise LLMError("Invalid model request time allowance.", "deadline")
+        end = time.monotonic() + min(seconds, limit or seconds)
+        marker = _request_deadline.set(min(end, _request_deadline.get() or end))
+        try:
+            return call(*args, **kwargs)
+        finally:
+            _request_deadline.reset(marker)
+    return bounded
+
+
+def _remaining(default):
+    deadline = _request_deadline.get()
+    seconds = min(default, deadline-time.monotonic()) if deadline is not None else default
+    if seconds <= 0:
+        raise LLMError("Model request reached its deadline.", "deadline")
+    return seconds
 
 
 class LLMError(Exception):
@@ -220,6 +248,9 @@ def list_models(provider: str, force: bool = False) -> list[str]:
         fresh = _cache_get(provider)
         if fresh:
             return fresh
+    if _request_deadline.get() is not None and not force:
+        # Refresh model catalogs through Settings. Chat uses cached or built-in candidates.
+        return _cache_get(provider, allow_stale=True) or []
     key = cfg.get_api_key(provider)
     if not key:
         return []
@@ -261,8 +292,9 @@ _DEEPSEEK_SMART = ["deepseek-v4-pro", "deepseek-reasoner", "deepseek-v4-flash", 
 _DEEPSEEK_FAST = ["deepseek-v4-flash", "deepseek-chat", "deepseek-v4-pro", "deepseek-reasoner"]
 _OPENAI_FALLBACK_SMART = ["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.5", "gpt-5.2", "gpt-5.1", "gpt-5", "gpt-4.1", "gpt-4o"]
 _OPENAI_FALLBACK_FAST = ["gpt-5.6-terra", "gpt-5.6-luna", "gpt-4.1-mini", "gpt-4o-mini", "gpt-4o"]
-_GEMINI_FALLBACK_SMART = ["gemini-pro-latest", "gemini-flash-latest", "gemini-2.5-pro", "gemini-2.5-flash"]
-_GEMINI_FALLBACK_FAST = ["gemini-flash-latest", "gemini-flash-lite-latest", "gemini-2.5-flash"]
+# Names that exist today go first: the "-latest" aliases returned 404 on 4 Dec 2026 and only cost a failed call.
+_GEMINI_FALLBACK_SMART = ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-pro-latest", "gemini-flash-latest"]
+_GEMINI_FALLBACK_FAST = ["gemini-2.5-flash", "gemini-flash-latest", "gemini-flash-lite-latest"]
 # Tried first when the provider lists them: reliably quick on ordinary keys. The very newest models are often
 # rate-limited to nothing or sit for minutes, so they only get a turn after these.
 _GEMINI_PROVEN_SMART = ["gemini-3-flash-preview", "gemini-2.5-flash", "gemini-3.5-flash"]
@@ -422,20 +454,16 @@ def _to_openai_messages(messages: list[dict]) -> list[dict]:
 
 
 def _parse_args(raw: str) -> dict:
-    raw = (raw or "").strip()
-    if not raw:
-        return {}
+    from core.prime.sdk import decode
+    if not isinstance(raw, str) or not 0 < len(raw) <= 100000:
+        raise LLMError("Missing or oversized tool arguments.", "bad_request")
     try:
-        v = json.loads(raw)
-        return v if isinstance(v, dict) else {"value": v}
-    except Exception:
-        m = re.search(r"\{.*\}", raw, re.S)
-        if m:
-            try:
-                return json.loads(m.group(0))
-            except Exception:
-                pass
-    return {}
+        args = decode(raw)
+    except (ValueError, RecursionError) as exc:
+        raise LLMError("Invalid JSON tool arguments.", "bad_request") from exc
+    if not isinstance(args, dict):
+        raise LLMError("Tool arguments must be a JSON object.", "bad_request")
+    return args
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -444,6 +472,7 @@ def _parse_args(raw: str) -> dict:
 def _consume_stream(r, stream_cb, cancel) -> LLMResult:
     text, reasoning, calls = [], [], {}
     for raw in r.iter_lines(decode_unicode=False):
+        _remaining(float("inf"))
         if cancel is not None and cancel.is_set():
             raise LLMError("cancelled", "cancelled")
         if not raw:
@@ -515,15 +544,16 @@ def _chat_openai_compat(provider, model, messages, tools, stream_cb, tier, hard,
     else:
         body["reasoning_effort"] = ("high" if _deep() else "medium") if hard else "low"
     headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
-    read_to = timeout if not (hard and provider == "deepseek") else max(timeout, 240)
+    attempt_deadline = time.monotonic() + timeout
 
     last_err = ""
     for _attempt in range(5):
         if cancel is not None and cancel.is_set():
             raise LLMError("cancelled", "cancelled", provider=provider)
         try:
+            remaining = _remaining(attempt_deadline-time.monotonic())
             r = requests.post(ep["base"] + ep["chat"], headers=headers, json=body, stream=stream,
-                              timeout=(CONNECT_TIMEOUT, read_to))
+                              timeout=(min(CONNECT_TIMEOUT, remaining), remaining))
         except (requests.ConnectionError, requests.Timeout) as e:
             raise LLMError(f"{provider}: network error ({type(e).__name__})", "network", provider=provider)
         if r.status_code == 200:
@@ -609,7 +639,7 @@ def _chat_gemini(model, messages, tools, stream_cb, tier, hard, cancel, timeout)
         except Exception:
             pass
     config = types.GenerateContentConfig(**gcfg) if gcfg else None
-    client = genai.Client(api_key=key, http_options=types.HttpOptions(timeout=int(max(5.0, float(timeout)) * 1000)))
+    client = genai.Client(api_key=key, http_options=types.HttpOptions(timeout=max(1, int(_remaining(timeout) * 1000))))
 
     def _wrap(e: Exception) -> LLMError:
         code = getattr(e, "code", None)
@@ -627,6 +657,7 @@ def _chat_gemini(model, messages, tools, stream_cb, tier, hard, cancel, timeout)
     try:
         if stream_cb is not None:
             for chunk in client.models.generate_content_stream(model=model, contents=contents, config=config):
+                _remaining(timeout)
                 if cancel is not None and cancel.is_set():
                     raise LLMError("cancelled", "cancelled", provider="gemini")
                 for cand in (chunk.candidates or [])[:1]:
@@ -645,6 +676,7 @@ def _chat_gemini(model, messages, tools, stream_cb, tier, hard, cancel, timeout)
             except Exception as e:
                 if "thinking_config" not in gcfg or "think" not in str(e).lower():
                     raise
+                _remaining(timeout)
                 resp = client.models.generate_content(                     # this model has no adjustable thinking: ask plainly
                     model=model, contents=contents, config=types.GenerateContentConfig(**plain_cfg) if plain_cfg else None)
             for cand in (resp.candidates or [])[:1]:
@@ -740,6 +772,7 @@ def _call(provider, model, messages, tools, stream_cb, tier, hard, cancel, timeo
     return res
 
 
+@_within_budget
 def chat(messages: list[dict], *, tools: list[dict] | None = None, tier: str = "fast",
          hard: bool = False, need_vision: bool = False, stream_cb: Optional[Callable[[str], None]] = None,
          prefer=None, cancel: threading.Event | None = None, timeout: float = 90.0, task: str | None = None) -> LLMResult:
@@ -771,7 +804,7 @@ def chat(messages: list[dict], *, tools: list[dict] | None = None, tier: str = "
     problems: list[str] = []
     # One slow model must not eat the whole answer: each Gemini model gets a short turn inside an overall budget.
     per_try = min(float(timeout), 45.0 if hard else 20.0)
-    deadline = time.monotonic() + max(float(timeout) * 1.5, 110.0 if hard else 60.0)
+    deadline = _request_deadline.get()
     for prov in order:
         if _is_cooling(prov) and len(order) > 1:
             problems.append(f"{prov}: cooling down")
@@ -788,7 +821,9 @@ def chat(messages: list[dict], *, tools: list[dict] | None = None, tier: str = "
         candidates = [m for m in candidates if _supports(prov, m, bool(tools), need_vision)]
         for model in candidates:
             remaining = deadline - time.monotonic()
-            if remaining < 2.0:
+            if cancel is not None and cancel.is_set():
+                raise LLMError("cancelled", "cancelled")
+            if remaining <= 0:
                 problems.append(f"{prov}: out of time")
                 break
             streamed_any = []
@@ -799,13 +834,16 @@ def chat(messages: list[dict], *, tools: list[dict] | None = None, tier: str = "
             try:
                 res = _call(prov, model, messages, oa_tools if prov != "gemini" else tools,
                             _cb if stream_cb else None, eff_tier, hard, cancel,
-                            min(per_try, remaining) if prov == "gemini" else timeout)
+                            min(per_try, remaining) if prov == "gemini" else min(timeout, remaining))
+                _remaining(timeout)
+                if cancel is not None and cancel.is_set():
+                    raise LLMError("cancelled", "cancelled")
                 if not res.text and not res.tool_calls:
                     raise LLMError(f"{prov}/{model} returned an empty answer", "server", provider=prov)
                 _sticky[sticky_key] = (prov, time.monotonic())
                 return res
             except LLMError as e:
-                if e.kind == "cancelled":
+                if e.kind in {"cancelled","deadline"}:
                     raise
                 if streamed_any and stream_cb:
                     stream_cb(RESET)
@@ -832,6 +870,7 @@ def chat(messages: list[dict], *, tools: list[dict] | None = None, tier: str = "
                 problems.append(f"{prov}/{model}: {type(e).__name__}: {str(e)[:120]}")
                 print(f"[LLM] {problems[-1]}")
                 break
+    _remaining(timeout)
     kinds = " ".join(problems)
     hint = ""
     if "auth" in kinds:

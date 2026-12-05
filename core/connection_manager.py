@@ -129,7 +129,10 @@ class ConnectionManager:
         err_type = type(exc).__name__
 
         # Resumption handle errors
-        if had_resumption_handle and any(k in err_lower for k in ["resum", "handle", "not_found", "invalid_argument"]):
+        # "1008 ... BidiGenerateContent session not found or expired" (4 Dec 2026 log): was read as a network drop, so the
+        # dead handle was replayed on every retry and voice never came back.
+        if had_resumption_handle and any(k in err_lower for k in ["resum", "handle", "not_found", "invalid_argument",
+                                                                  "session not found", "expired"]):
             return (
                 DisconnectReason.RESUMPTION_REJECTED,
                 f"Resumption handle was rejected by server ({err_str})",

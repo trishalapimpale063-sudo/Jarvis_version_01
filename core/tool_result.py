@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import enum
 import re
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 
@@ -81,6 +81,8 @@ def _kind_of(text: str) -> ErrorKind:
 def classify(output: str, tool: str = "") -> tuple[Status, ErrorKind]:
     """Read one tool sentence. Markers are checked first because they are written on purpose."""
     text = str(output or "")
+    if not text.strip():
+        return Status.VERIFICATION_REQUIRED, ErrorKind.UNVERIFIED
     head = text[:200].lower()
     if "[CONFIRMATION_PENDING]" in text:
         return Status.CONFIRMATION_REQUIRED, ErrorKind.NONE
@@ -90,10 +92,13 @@ def classify(output: str, tool: str = "") -> tuple[Status, ErrorKind]:
         return Status.CANCELLED, ErrorKind.CANCELLED
     if "did not finish within" in head or head.startswith("timed out") or " timed out" in head:
         return Status.TIMED_OUT, ErrorKind.TIMEOUT
-    if head.startswith("not verified") or "pressed send" in head:
+    if head.startswith(("not verified", "outcome unknown", "unknown outcome", "unverified", "cannot confirm",
+                        "could not verify", "unable to verify", "uncertain outcome", "possibly completed")) or "pressed send" in head:
         return Status.VERIFICATION_REQUIRED, ErrorKind.UNVERIFIED
     if head.startswith("task partial"):
         return Status.PARTIAL, ErrorKind.UNKNOWN
+    if head.startswith(("refused:", "not run:", "i did not change", "there is no journaled change")):
+        return Status.FAILED, ErrorKind.VALIDATION
     if says_failed(text, tool):
         return Status.FAILED, _kind_of(text)
     return Status.SUCCESS, ErrorKind.NONE
@@ -108,6 +113,17 @@ class ToolResult:
     level: int = 0
     duration: float = 0.0
     data: dict[str, Any] = field(default_factory=dict)
+
+    exit_code: int | None = None
+    verification_status: str = "unverified"
+    changed_state: bool | None = None
+
+    @property
+    def confirmation_required(self):
+        return self.status == Status.CONFIRMATION_REQUIRED
+
+    def as_text(self):
+        return ToolOutput(self)
 
     @property
     def ok(self) -> bool:
@@ -124,14 +140,34 @@ class ToolResult:
     def as_dict(self) -> dict:
         d = asdict(self)
         d["status"], d["error_kind"] = self.status.value, self.error_kind.value
+        d["confirmation_required"] = self.confirmation_required
         return d
 
     @classmethod
     def from_output(cls, tool: str, output, **kw) -> "ToolResult":
-        text = str(output) if output not in (None, "") else "Done."
+        if isinstance(output, ToolOutput):
+            output = output.result
+        if isinstance(output, cls):
+            return replace(output, tool=tool, **kw)
+        if output is None or not str(output).strip():
+            return cls(tool, Status.VERIFICATION_REQUIRED, "NOT VERIFIED: no result was returned.",
+                       ErrorKind.UNVERIFIED, data={"empty_result": True}, **kw)
+        if not isinstance(output, str):
+            return cls(tool, Status.VERIFICATION_REQUIRED, "NOT VERIFIED: tool returned an unsupported result type.",
+                       ErrorKind.UNVERIFIED, data={"type": type(output).__name__}, **kw)
+        text = str(output)
+        kw.setdefault("data", {"status_source": "legacy_text"})
         status, kind = classify(text, tool)
         return cls(tool=tool, status=status, output=text, error_kind=kind, **kw)
 
     @classmethod
     def failure(cls, tool: str, message: str, kind: ErrorKind = ErrorKind.UNKNOWN, status: Status = Status.FAILED, **kw) -> "ToolResult":
         return cls(tool=tool, status=status, output=message, error_kind=kind, **kw)
+
+
+class ToolOutput(str):
+    """A string for desktop and voice callers that preserves evidence inside the process."""
+    def __new__(cls, result):
+        value = super().__new__(cls, result.output)
+        value.result = result
+        return value

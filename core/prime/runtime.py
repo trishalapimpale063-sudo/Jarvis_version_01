@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import math
 from collections import deque
 from dataclasses import asdict
 from pathlib import Path
@@ -81,8 +82,11 @@ class Budget:
         self.inputs = self.outputs = 0
         self.input_reported = self.output_reported = self.reported = 0
         self.reserved_cost = self.reported_cost = 0.0
+        self.violation = ""
 
     def check(self):
+        if self.violation:
+            raise TaskStop("budget", self.violation)
         if self.cancel.is_set():
             raise TaskStop("cancelled", "Cancelled by the caller.")
         if time.monotonic() >= self.deadline:
@@ -106,7 +110,7 @@ class Budget:
         if type(outputs) is not int or outputs <= 0 or self.inputs + inputs > self.limits.input_tokens:
             raise TaskStop("budget", "Insufficient parent token allowance.")
         amount = gateway.estimate(inputs, outputs)
-        if self.reserved_cost + amount > self.limits.dollars:
+        if not math.isfinite(amount) or amount < 0 or self.reserved_cost + amount > self.limits.dollars:
             raise TaskStop("budget", "The call exceeds the parent spending allowance.")
         self.calls += 1
         self.inputs += inputs
@@ -123,6 +127,11 @@ class Budget:
             cost = gateway.estimate(used_in, used_out)
             self.reserved_cost += cost - amount
             self.reported_cost += cost
+            if (not math.isfinite(cost) or cost < 0 or used_out > outputs or self.inputs > self.limits.input_tokens
+                    or self.outputs > self.limits.output_tokens or self.reserved_cost > self.limits.dollars):
+                self.violation = "Reported usage exceeded the token or spending allowance."
+        elif used_in is not None or used_out is not None:
+            self.violation = "Provider returned invalid usage for the parent budget."
         self.check()
         return reply
 
@@ -311,7 +320,7 @@ class Coordinator:
                                             {"tool":"visualization_generator","inputs":{"dataset":"main","auto":True}},
                                             {"tool":"baseline_model_trainer","inputs":{"dataset":"main","target":baseline[1]}}]}
                         tools.append("baseline_model_trainer")
-                    if design_brief is not None:
+                    if design_brief is not None and agent == "muse":
                         context.update(mode="app", brief=design_brief, export="html", theme="dark")
                         tools.append("prototype_exporter")
                     objective = route.query
@@ -319,6 +328,9 @@ class Coordinator:
                         focus = {"titan": "Assess the customer problem and commercial assumptions",
                                  "atlas": "Assess supplied costs and financial assumptions",
                                  "oracle": "Check the available evidence and identify gaps",
+                                 "muse": "Check design and accessibility requirements", "forge": "Review implementation evidence",
+                                 "athena": "Check the academic derivation and units", "quantum": "Check the statistical evidence",
+                                 "sentinel": "Check defensive security and privacy boundaries", "chronos": "Order the tasks and dependencies",
                                  "nexus": "Review the supporting evidence, disagreements and decision assumptions"}
                         if agent in focus:
                             objective = (focus[agent] + " for this question. " + route.query)[:8000]
@@ -330,7 +342,7 @@ class Coordinator:
                     emit("selected", agent, objective=req.objective[:320], depends_on=[r["agent_id"] for r in reports])
                     packet = {"request": req.wire(), "files": {k: base64.b64encode(v).decode() for k, v in
                               (scope.files if scope else {}).items()}, "grants": {"model": selected_gateway.model if use_model else None,
-                              "online": online, "tool_calls": limits.tool_calls, "design_export": design_brief is not None,
+                              "online": online, "tool_calls": limits.tool_calls, "design_export": design_brief is not None and agent == "muse",
                               "baseline":bool(baseline)}}
                     if agent=="sentinel" and project_id:
                         packet["grants"]["specialist_tools"]={"muse":sorted(TOOLS["muse"] | {"prototype_exporter"})}
@@ -409,7 +421,7 @@ class Coordinator:
             review = "nexus" in route.agents and len(route.agents) > 1
             await asyncio.gather(*(invoke(a, peer_reports if a == "nexus" else ()) for a in route.agents if a != "nexus" or not review))
             if review:
-                shareable = [r for r in results if not (by_agent.get(r["agent_id"]) and by_agent[r["agent_id"]].files)]
+                shareable = [r for r in results if r["status"] in {"completed", "partial", "needs_clarification"} and not (by_agent.get(r["agent_id"]) and by_agent[r["agent_id"]].files)]
                 if limits.review_rounds and shareable:
                     emit("review_requested", "nexus")
                     await invoke("nexus", tuple(sorted(shareable, key=lambda r: route.agents.index(r["agent_id"]))))

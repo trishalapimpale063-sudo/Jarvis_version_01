@@ -29,7 +29,7 @@ import math
 from dataclasses import dataclass
 from typing import Optional
 
-from core.hand_tracker import (INDEX_MCP, INDEX_TIP, MIDDLE_MCP, MIDDLE_TIP, PINKY_MCP,
+from core.hand_tracker import (INDEX_MCP, INDEX_TIP, MIDDLE_MCP, MIDDLE_TIP, PINKY_MCP, PINKY_TIP,
                                RING_MCP, RING_TIP, THUMB_TIP, WRIST, Hand)
 
 ASPECT = 640 / 480          # camera frames are 4:3; x and y are each 0..1, so x distances are scaled to match y
@@ -74,7 +74,8 @@ class GestureConfig:
 @dataclass
 class Event:
     kind: str                         # anchor | move | hold | click | double_click | right_click | drag_start | drag_end | scroll |
-                                      # scroll_start | scroll_end | pause | resume | lost | found
+                                      # scroll_start | scroll_end | pause | resume | lost | found | window_mode | maximize |
+                                      # minimize | switch_step (amount +1 next / -1 back) | switch_end | window_cancel
     x: float = 0.0                    # anchor / move: 0..1 in the mirrored frame
     y: float = 0.0
     amount: int = 0                   # scroll: notches, > 0 up
@@ -111,6 +112,7 @@ class Features:
                                       # moving the hand moves it with the steadier palm instead of the shakier knuckle.
     gap3: tuple = (1.0, 1.0, 1.0)     # thumb to index / middle / ring tip in 3D, hand sizes: rules out a "pinch" that only looks
                                       # closed because the hand points at the camera (3D 0.9 while the picture shows them together)
+    pinch_pinky: float = 9.0          # thumb to little-finger tip in the picture, hand sizes (window mode)
 
     @property
     def pose(self) -> str:
@@ -157,7 +159,23 @@ DOUBLE_SAME_SPOT = 0.3                # hand sizes the palm may move between the
 SETTLE = 0.25                         # finger steering: s the pointer stays put after letting go of a pinch. Pinching bends
                                       # the index ~60 camera px down and back up (recording of 15 Nov); without this the
                                       # finger springing back moved the pointer 150 px just as the click was sent.
-THUMB_OUT_MAX = 40.0                  # thumb bend below this: thumb out (open palm 11, tucked 50-100)
+# Navigation (4 Dec 2026): thumb on the tip of the ring OR little finger, both of them only partly bent. Live test of
+# 4 Dec: asked to touch the little finger, the user put the thumb on the ring tip (0.07-0.12) with the little finger
+# beside it (0.23-0.28), ring and little finger bent ~140 deg, index and middle up - held 7 s. A fist (curled 200+ deg)
+# or the thumb on curled fingers while pointing does not qualify. In ~20,000 recorded frames it matched at most 1.1 s
+# at a time, only while the user was scrolling with a V (the thumb holds those two fingers in their V too).
+#   held completely still WIN_MENU s, not scrolling -> window menu: up = maximize / restore, down = minimize (applied on
+#   letting go), sideways = switch windows (Alt+Tab, one per WIN_STEP). Until then the V scrolls exactly as before.
+NAV_CURL_MAX = 160.0                  # ring / little finger bend above this = curled into the palm (not this gesture)
+WIN_MENU = 2.0                        # s held still after that before the window menu opens (1.2 s opened it once by accident
+                                      # in a recording of the user holding a V; 2.0 s never, in any recording)
+WIN_STILL = 0.2                       # hand sizes the palm may drift while waiting for the window menu
+WIN_OFF = 0.38                        # thumb gap (hand sizes) that lets go
+WIN_MOVE = 0.35                       # palm movement (hand sizes) that chooses an axis / picks up or down
+WIN_STEP = 0.35                       # ... and each further step left / right moves the Alt+Tab selection one window
+WIN_COOLDOWN = 1.0                    # s after a window action before the menu can open again
+WIN_PICK_HOLD = 0.3                   # s an up / down pick must be held before letting go applies it
+THUMB_OUT_MAX = 40.0                 # thumb bend below this: thumb out (open palm 11, tucked 50-100)
 PALM_MAX = 140.0                      # an open palm only needs every finger below this (a relaxed palm bent the middle finger 118-134)
 _CHAINS = {"index": (5, 6, 7, 8), "middle": (9, 10, 11, 12), "ring": (13, 14, 15, 16), "pinky": (17, 18, 19, 20)}
 
@@ -210,7 +228,8 @@ def features(hand: Hand) -> Features:
         reach=(bends["index"], bends["middle"], bends["ring"]),
         bends=(bends["index"], bends["middle"], bends["ring"], bends["pinky"]),
         steer=((p[INDEX_TIP][0] + p[INDEX_MCP][0]) / 2, (p[INDEX_TIP][1] + p[INDEX_MCP][1]) / 2),
-        palm=palm, finger=(palm[0] + p[INDEX_TIP][0] - p[INDEX_MCP][0], palm[1] + p[INDEX_TIP][1] - p[INDEX_MCP][1]))
+        palm=palm, finger=(palm[0] + p[INDEX_TIP][0] - p[INDEX_MCP][0], palm[1] + p[INDEX_TIP][1] - p[INDEX_MCP][1]),
+        pinch_pinky=_d(p[THUMB_TIP], p[PINKY_TIP], aspect) / size)
 
 
 class _Debounced:
@@ -302,6 +321,16 @@ class GestureEngine:
         self._moved_n = 0
         self._closed_g3 = 9.0                       # smallest 3D thumb-index gap while this pinch is closed
         self._open_g3 = 0.0                         # largest since it was let go
+        self.win = _Debounced(c.pinch_on, WIN_OFF, 3)    # navigation: thumb held on the ring / little fingertip
+        self._win_since, self._win_from, self._win_armed = 0.0, (0.0, 0.0), False
+        self._win_dir: Optional[str] = None
+        self._win_pos = 0                           # Alt+Tab steps from where the switcher opened
+        self._win_switching = False                 # Alt is held down (the Windows switcher is open)
+        self._win_cool_until = 0.0
+        self._win_menu = False                      # window menu open (held still): up maximize, down minimize, sideways switch
+        self._win_scrolled = False                  # the V scrolled during this touch: it is scrolling, not the menu
+        self._win_dir_since = 0.0
+        self._still_ref = (0.0, 0.0)
         self.info: dict = {"pose": "none", "mode": "idle", "pinch": None, "score": 0.0, "side": ""}
 
     # ── choosing the hand ────────────────────────────────────────────────────
@@ -328,6 +357,7 @@ class GestureEngine:
             if self._last_ok is None or now - self._last_ok >= c.lost_after:
                 if not self._lost_sent:
                     self._right_pending = None            # a right click waiting to be confirmed is dropped with the hand
+                    self._window_off(ev, now, commit=False)    # never leave Alt held down
                     if self.mode == "drag":
                         ev.append(Event("drag_end"))
                     ev.append(Event("lost"))
@@ -383,6 +413,12 @@ class GestureEngine:
             self.mode = "paused"
             self._scroll_y = None
             ev.append(Event("pause"))
+            self.info["mode"] = self.mode
+            return ev
+
+        # navigation (scroll / switch windows / window menu): thumb on the ring or little fingertip. Checked first; while
+        # touching, nothing else happens.
+        if self._window(f, now, ev):
             self.info["mode"] = self.mode
             return ev
 
@@ -535,6 +571,7 @@ class GestureEngine:
                     n = max(-c.scroll_max, min(c.scroll_max, n))
                     ev.append(Event("scroll", amount=n))
                     self._scroll_acc -= n
+                    self._win_scrolled = True             # scrolling, so this touch can no longer open the window menu
                 self._scroll_t = now
             else:
                 self._scroll_t = now
@@ -579,6 +616,85 @@ class GestureEngine:
         self.info["mode"] = self.mode
         return ev
 
+
+    def _window(self, f: Features, now: float, ev: list) -> bool:
+        """Window mode: thumb on the ring or little fingertip (both only partly bent) - the user's own V shape - held
+        completely still WIN_MENU s without scrolling. Then, still touching: up = maximize / restore, down = minimize
+        (held WIN_PICK_HOLD, applied on letting go), sideways = Alt+Tab one window per WIN_STEP (let go to switch); let
+        go without moving = cancelled. Until the window menu opens this only watches: the V scrolls exactly as before
+        (the first design took the shape over and cut real scrolls short in the recordings: 25 notches down to 0).
+        True while the window menu owns the hand (no pointer, clicks or scroll)."""
+        c = self.cfg
+        loose = f.bends[2] < NAV_CURL_MAX and f.bends[3] < NAV_CURL_MAX
+        near = min(f.pinch_ring, f.pinch_pinky)
+        if self.win.state:
+            gap = near if loose else 99.0
+        else:
+            touching = (loose and near < min(f.pinch_index, f.pinch_middle)
+                        and not self.left.state and not self.right.state and self.mode != "drag")
+            gap = near if touching else 99.0
+        if self.win.update(gap):
+            if self.win.state:
+                self._win_since, self._win_from, self._win_armed, self._win_dir = now, f.palm, False, None
+                self._win_menu, self._win_scrolled, self._still_ref = False, False, f.palm
+            else:
+                owned = self._win_menu
+                self._window_off(ev, now, commit=True)
+                return owned                                  # letting go of the menu clicks / moves nothing either
+        if not self.win.state:
+            return False
+        if not self._win_menu:                                # watching only: the V and the pointer work as usual
+            if self._win_scrolled or self.left.state or self.mode == "drag":
+                return False
+            if _d(f.palm, self._still_ref) / f.size >= WIN_STILL:
+                self._still_ref, self._win_since = f.palm, now  # moving: the still time starts again
+            elif now - self._win_since >= WIN_MENU and now >= self._win_cool_until:
+                self._win_menu, self._win_armed, self._win_from, self.mode = True, True, f.palm, "window"
+                if self._scroll_y is not None:
+                    ev.append(Event("scroll_end"))
+                    self._scroll_y = None
+                ev.append(Event("window_mode"))
+                self.info["window"] = "pick"
+                return True
+            return False
+        dx = (f.palm[0] - self._win_from[0]) * ASPECT / f.size
+        dy = (f.palm[1] - self._win_from[1]) / f.size
+        if not self._win_switching:
+            self.mode = "window"
+            pick = ("up" if dy < 0 else "down") if abs(dy) >= WIN_MOVE and abs(dy) >= 1.5 * abs(dx) else None
+            if pick != self._win_dir:
+                self._win_dir, self._win_dir_since = pick, now
+            if not (abs(dx) >= WIN_STEP and abs(dx) >= 1.5 * abs(dy)):
+                self.info["window"] = self._win_dir or "pick"
+                return True
+            self._win_dir = None                                  # sideways: switch windows (Alt+Tab)
+        target = int(dx / WIN_STEP)
+        while self._win_pos != target:
+            step = 1 if target > self._win_pos else -1
+            self._win_pos += step
+            self._win_switching = True
+            ev.append(Event("switch_step", amount=step))
+        self.info["window"] = "switch"
+        return True
+
+    def _window_off(self, ev: list, now: float, commit: bool) -> None:
+        active = self._win_menu                        # before the menu opened the V / pointer own the mode
+        if self._win_switching:
+            ev.append(Event("switch_end" if commit else "switch_cancel"))    # Alt up (after Esc when cancelled)
+        # A pick must have been held WIN_PICK_HOLD: letting go often drops the hand, which must not pick "down" (live test
+        # of 4 Dec: the menu minimized a window just from the hand falling as the fingers parted).
+        elif commit and self._win_menu and self._win_dir in ("up", "down") and now - self._win_dir_since >= WIN_PICK_HOLD:
+            ev.append(Event("maximize" if self._win_dir == "up" else "minimize"))
+        elif self._win_menu:
+            ev.append(Event("window_cancel"))
+        if self._win_menu:
+            self._win_cool_until = now + WIN_COOLDOWN
+        self.win.reset()
+        self._win_armed, self._win_switching, self._win_pos, self._win_dir = False, False, 0, None
+        self._win_menu, self._win_scrolled = False, False
+        self.info.pop("window", None)
+        if active and self.mode == "window":
+            self.mode = "idle"
 
     def _closing_since(self, now: float) -> float:
         """When the thumb and index began to come together: the last moment (within 0.8 s) the gap was still within 10%

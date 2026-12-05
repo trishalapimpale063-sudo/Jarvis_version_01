@@ -6,7 +6,7 @@ from pathlib import Path
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 os.environ.setdefault("JARVIS_DISABLE_INDEXING", "1")
-ROOT = Path(r"E:\Jarvis_Upgraded")
+ROOT = Path(__file__).resolve().parent.parent      # was E:\Jarvis_Upgraded, the old laptop's folder
 sys.path.insert(0, str(ROOT))
 from tools.run_tests import prepare_workspace  # noqa: E402
 
@@ -77,7 +77,7 @@ def _():
 @check("Ultimate menu lists all features")
 def _():
     acts = [a.text() for a in win._ultimate_button.menu().actions()]
-    assert len(acts) == 10, acts
+    assert len(acts) == 11 and "Agents" in acts, acts          # "Agents" (Command Center) added with the specialists
     return " | ".join(acts)
 
 

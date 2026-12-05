@@ -313,6 +313,16 @@ class TestJarvisPerformanceIntegration(unittest.IsolatedAsyncioTestCase):
         print(f"[Test] Long-Running 10-Turn Voice Session Stability: VERIFIED ({avg['total_turns']} turns recorded)")
 
 
+def test_expired_live_session_drops_the_handle_instead_of_replaying_it():
+    # Real error from the 4 Dec 2026 log: replayed 9 times as a "network timeout" and voice never came back.
+    cm = ConnectionManager()
+    exc = Exception("1008 None. BidiGenerateContent session not found or expired")
+    reason, _details, keep = cm.classify_exception(exc, had_resumption_handle=True)
+    assert reason == DisconnectReason.RESUMPTION_REJECTED and keep is False
+    idle = Exception("1008 None. Session closed due to client inactivity.")      # still an ordinary drop: keep context
+    assert cm.classify_exception(idle, had_resumption_handle=True)[0] == DisconnectReason.NETWORK_TIMEOUT
+
+
 if __name__ == "__main__":
     unittest.main()
 

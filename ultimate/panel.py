@@ -16,7 +16,8 @@ from core.presentation import Presentation, task_snapshot
 from .canvas import CoreCanvas
 from .hotkey import PressShortcut
 from .notebook import Notebook
-from .preferences import CORNERS, PALETTES, POWER, PRESETS, SHORTCUTS, STYLES, Preferences
+from .claude_skin import skin_for
+from .preferences import CLAUDE_PRESETS, CORNERS, PALETTES, POWER, PRESETS, SHORTCUTS, STYLES, Preferences
 from .ptt import PushToTalk
 
 
@@ -260,8 +261,10 @@ class Panel(QObject):
         self.state.push_mode = prefs.push_to_talk
         self.mic.setVisible(prefs.push_to_talk)
         old = prefs.preset == "Original HUD"
+        claude = prefs.preset in CLAUDE_PRESETS
         self.window.hud.setVisible(old)
-        self.canvas.setVisible(not old)
+        self.canvas.setVisible(not old and not claude)
+        skin_for(self.window).set(("dark" if prefs.preset.endswith("Dark") else "light") if claude else None)
         self._sync_alert_buttons()
         self.canvas.configure(prefs)
         if self.mini is not None:

@@ -1,0 +1,122 @@
+[
+  [
+    "Could you make a website for my book club?",
+    "project"
+  ],
+  [
+    "Explain how to make a dashboard for a teacher.",
+    "conversation"
+  ],
+  [
+    "If we create a web app later, which framework fits?",
+    "conversation"
+  ],
+  [
+    "Don't create a user interface just yet.",
+    "conversation"
+  ],
+  [
+    "Please build a frontend for my inventory.",
+    "project"
+  ],
+  [
+    "What would it take to develop a webpage?",
+    "conversation"
+  ],
+  [
+    "Is it possible to create a website offline?",
+    "conversation"
+  ],
+  [
+    "Write a guide on how to create a dashboard.",
+    "conversation"
+  ],
+  [
+    "Build a web app for tracking practice.",
+    "project"
+  ],
+  [
+    "What is a feasibility report?",
+    "conversation"
+  ],
+  [
+    "Never implement a frontend for this exercise.",
+    "conversation"
+  ],
+  [
+    "Discuss whether we should build a UI.",
+    "conversation"
+  ],
+  [
+    "Ask Athena to teach rotational motion.",
+    "athena"
+  ],
+  [
+    "@oracle verify the claim in my notes.",
+    "oracle"
+  ],
+  [
+    "Compare the trade-offs between two routes.",
+    "nexus"
+  ],
+  [
+    "Find customer segments for a bakery.",
+    "titan"
+  ],
+  [
+    "Check my code for a circular dependency.",
+    "forge"
+  ],
+  [
+    "Plan milestones for a science exhibition.",
+    "chronos"
+  ],
+  [
+    "Check the contrast of this color palette.",
+    "muse"
+  ],
+  [
+    "Examine data quality in these observations.",
+    "quantum"
+  ],
+  [
+    "Review permissions for this folder.",
+    "sentinel"
+  ],
+  [
+    "What is a profit margin?",
+    "atlas"
+  ],
+  [
+    "Open Calculator.",
+    "desktop"
+  ],
+  [
+    "How does Python recursion work?",
+    "forge"
+  ],
+  [
+    "Summarize the evidence for this claim.",
+    "oracle"
+  ],
+  [
+    "Build the UI for my Jarvis Ai system",
+    "project"
+  ],
+  [
+    "If I ask you to open Calculator, what happens?",
+    "conversation"
+  ],
+  [
+    "How are you today?",
+    "conversation"
+  ],
+  [
+    "Is pricing strategy different from cost?",
+    "titan"
+  ],
+  [
+    "Coordinate this project with milestones.",
+    "chronos"
+  ]
+]

@@ -22,7 +22,12 @@ def decode(raw):
     def invalid(_):
         raise ValueError("Non-finite number")
 
-    return json.loads(raw, object_pairs_hook=unique, parse_constant=invalid)
+    def finite(value):
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError("Non-finite number")
+        return number
+    return json.loads(raw, object_pairs_hook=unique, parse_constant=invalid, parse_float=finite)
 
 
 @dataclass(frozen=True)
@@ -65,8 +70,8 @@ class AgentRequest:
 
     def wire(self):
         doc = decode(encode(asdict(self)))
-        if (self.protocol_version != "1.0" or not re.fullmatch(r"[A-Za-z0-9][\w.:-]{0,95}", self.task_id)
-                or not re.fullmatch("[a-z]+", self.agent_id) or not isinstance(self.context, dict)
+        if (self.protocol_version != "1.0" or not isinstance(self.task_id, str) or not re.fullmatch(r"[A-Za-z0-9][\w.:-]{0,95}", self.task_id)
+                or not isinstance(self.agent_id, str) or not re.fullmatch("[a-z]+", self.agent_id) or not isinstance(self.context, dict)
                 or not all(isinstance(s, str) and s.strip() and len(s) <= 8000 for s in (self.query, self.objective))
                 or type(self.deadline_seconds) not in (int, float) or not 0 < self.deadline_seconds <= 3600
                 or type(self.max_model_calls) is not int or not 0 <= self.max_model_calls <= 100
@@ -89,9 +94,14 @@ class AgentResult:
 
     @classmethod
     def parse(cls, raw, request):
-        data = decode(encode(raw))
+        if not isinstance(raw, dict):
+            raise ValueError("Specialist result must be an object")
+        serialized = encode(raw)
+        if len(serialized) > 2_000_000:
+            raise ValueError("Specialist response exceeds the frame limit")
+        data = decode(serialized)
         if (data.get("task_id") != request.task_id or data.get("agent_id") != request.agent_id
-                or data.get("protocol_version") != "1.0" or data.get("status") not in STATUSES
+                or data.get("protocol_version") != "1.0" or not isinstance(data.get("status"), str) or data["status"] not in STATUSES
                 or not isinstance(data.get("summary"), str)
                 or type(data.get("requires_confirmation")) is not bool
                 or any(not isinstance(data.get(k), list) for k in LIST_FIELDS)
@@ -103,8 +113,22 @@ class AgentResult:
         for field_name in ("assumptions", "risks", "limitations"):
             if any(not isinstance(row, str) for row in data[field_name]):
                 raise ValueError("Invalid text row in " + field_name)
-        sources = {row.get("id") for row in data["sources"]}
+        if data["status"] == "completed" and not data["summary"].strip():
+            raise ValueError("Completed specialist response needs a nonempty summary")
+        for key, value in data["usage"].items():
+            if key.endswith(("_tokens", "_calls")) or key in {"tokens", "calls"}:
+                if type(value) is not int or value < 0:
+                    raise ValueError("Invalid nonnegative usage count: " + key)
+        identifiers = [row.get("id") for row in data["sources"]]
+        if any(not isinstance(item, str) or not item.strip() or len(item) > 256 for item in identifiers):
+            raise ValueError("Missing or malformed evidence identifier")
+        sources = set(identifiers)
+        if len(sources) != len(identifiers):
+            raise ValueError("Duplicate evidence identifier")
         missing = set()
+        for calc in data["calculations"]:
+            if isinstance(calc.get("value"), str) and calc["value"].strip().lower() in {"nan", "inf", "+inf", "-inf", "infinity", "-infinity", "+infinity"}:
+                raise ValueError("Non-finite calculation value")
         for finding in data["findings"] + data["calculations"]:
             refs = finding.get("source_ids", [])
             if not isinstance(refs, list) or not all(isinstance(s, str) for s in refs):

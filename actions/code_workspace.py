@@ -206,83 +206,15 @@ def run_tests(root: Path, requested: str = "", timeout: int = 180) -> dict:
     return {"ok": r.returncode == 0, "ran": True, "tally": tally, "code": r.returncode, "text": out[-3000:]}
 
 
-def _backup(root: Path, files: list[Path]) -> Path:
-    dest = root / ".jarvis_backups" / time.strftime("%Y%m%d-%H%M%S")
-    n = 0
-    while dest.exists():
-        n += 1
-        dest = dest.with_name(f"{dest.name.split('_')[0]}_{n}")
-    for f in files:
-        t = dest / f.relative_to(root)
-        t.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(f, t)
-    return dest
-
-
-def _restore(root: Path, backup: Path, created: list[Path]) -> None:
-    for f in backup.rglob("*"):
-        if f.is_file():
-            shutil.copy2(f, root / f.relative_to(backup))
-    for c in created:
-        c.unlink(missing_ok=True)
-
-
 def apply_edit(root: Path, edits: list[dict], test: str = "", verify: bool = True) -> str:
-    """Back up → modify → test → keep the change only if nothing got worse."""
-    if not edits:
-        return "No changes were given."
-    planned, created = [], []
-    for e in edits:
-        rel = str(e.get("path") or "")
-        target = _inside(root, rel)
-        if target is None:
-            return f"Refused: '{rel}' is outside the project. Nothing was changed."
-        old, new = e.get("old"), e.get("new", "")
-        if old in (None, ""):
-            if target.exists():
-                return f"Refused: {rel} already exists and no text to replace was given. Nothing was changed."
-            planned.append((target, None, new))
-            continue
-        if not target.is_file():
-            return f"Refused: {rel} not found. Nothing was changed."
-        src = target.read_text(encoding="utf-8")
-        n = src.count(old)
-        if n != 1:
-            return f"Refused: the text to replace appears {n} times in {rel}, and it must appear exactly once. Nothing was changed."
-        planned.append((target, src.replace(old, new), None))
-
-    before = run_tests(root, test) if verify else {"ran": False}
-    if verify and not before.get("ran"):
-        return f"I did not change anything: {before['text']}"
-    backup = _backup(root, [t for t, s, _n in planned if s is not None])
-    for target, changed, fresh in planned:
-        if changed is not None:
-            target.write_text(changed, encoding="utf-8")
-        else:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(fresh, encoding="utf-8")
-            created.append(target)
-    names = ", ".join(str(t.relative_to(root)) for t, _s, _n in planned)
-    if not verify:
-        return f"NOT VERIFIED: changed {names} without running tests. Backup: {backup}"
-    after = run_tests(root, test)
-    b, a = before.get("tally", {}), after.get("tally", {})
-    worse = (after.get("code") != 0 and before.get("code") == 0) or a.get("failed", 0) + a.get("errors", 0) > b.get("failed", 0) + b.get("errors", 0) or a.get("passed", 0) < b.get("passed", 0)
-    if worse:
-        _restore(root, backup, created)
-        return f"Could not keep the change: the tests got worse, so {names} was put back. Before: {b}. After: {a}.\n{after['text'][-1200:]}"
-    state = "All tests pass." if after["ok"] else f"Tests still fail as they did before: {a}."
-    return f"Changed {names}. Before: {b}. After: {a}. {state} Backup: {backup}"
+    from core.edit_transaction import edit
+    from core.operation_guard import cancelled
+    return edit(root.resolve(), edits, verify, lambda: run_tests(root, test), cancelled)
 
 
 def rollback(root: Path) -> str:
-    base = root / ".jarvis_backups"
-    runs = sorted((p for p in base.iterdir() if p.is_dir()), key=lambda p: p.stat().st_mtime) if base.exists() else []
-    if not runs:
-        return "There is no backup to restore in this project."
-    _restore(root, runs[-1], [])
-    names = [str(f.relative_to(runs[-1])) for f in runs[-1].rglob("*") if f.is_file()]
-    return f"Restored {', '.join(names)} from the backup taken at {runs[-1].name}."
+    from core.edit_transaction import rollback as restore_latest
+    return restore_latest(root.resolve())
 
 
 def code_workspace(parameters: dict = None, response=None, player=None, session_memory=None) -> str:
@@ -335,6 +267,10 @@ TOOL = {
         "text": {"type": "STRING", "description": "diagnose: the error text"},
         "old": {"type": "STRING", "description": "apply_edit: exact text to replace, which must appear exactly once"},
         "new": {"type": "STRING", "description": "apply_edit: replacement text"},
+        "edits": {"type": "ARRAY", "minItems": 1, "maxItems": 128, "items": {"type": "OBJECT",
+                  "properties": {key: {"type": "STRING"} for key in ("path", "old", "new")}, "required": ["path"]}},
+        "verify": {"type": "BOOLEAN"},
+        "query": {"type": "STRING"},
         "test": {"type": "STRING", "description": "Test command: pytest ..., python -m unittest ..., or npm test"},
     }, "required": ["action", "project"]},
     "handler": code_workspace,

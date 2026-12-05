@@ -7,7 +7,9 @@ import tempfile
 
 
 PATH = Path(__file__).resolve().parents[1] / "config" / "ultimate.json"
-PRESETS = ("Classic JARVIS", "Minimal AI", "Neural Intelligence", "Voice dots", "Original HUD")
+PRESETS = ("Classic JARVIS", "Minimal AI", "Neural Intelligence", "Voice dots", "Original HUD",
+           "Claude style · Light", "Claude style · Dark")
+CLAUDE_PRESETS = PRESETS[5:]           # the whole window restyled (ultimate/claude_skin.py), no core canvas
 PALETTES = {"Ion Blue": "#57d8ec", "Deep Violet": "#a6adff", "Aurora": "#8de7c2"}
 STYLES = {"Current style": "", "Concise": "Lead with the answer and keep the wording short.",
           "Conversational": "Use natural, conversational language and short paragraphs.",

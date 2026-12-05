@@ -11,6 +11,8 @@ Diwali" must still reach the model.
 """
 from __future__ import annotations
 
+from fractions import Fraction
+from decimal import Decimal
 import ast
 import datetime as _dt
 import math
@@ -95,6 +97,51 @@ def _fmt(v: float) -> str:
     if isinstance(v, int):
         return f"{v:,}"
     return f"{v:,.6f}".rstrip("0").rstrip(".")
+
+
+def direct_study_answer(text):
+    """Self-contained teaching and arithmetic requests with a checkable local answer."""
+    if len(text) > 160:
+        return None
+    query = text.strip().rstrip("?.!").casefold()
+    if re.fullmatch(r"(?:please )?(?:explain (?:python recursion|recursion in python)|how does python recursion work|python recursion (?:samjhao|समझाओ|ವಿವರಿಸಿ))", query):
+        return ("A recursive Python function calls itself on a smaller input. A base case stops the calls. "
+                "For example, factorial(1) returns 1. For a positive integer n above 1, factorial(n) "
+                "returns n times factorial(n - 1). So factorial(3) returns 3 × 2 × 1 = 6.")
+    revision = re.fullmatch(r"(?:please )?plan my (?:exam|study) revision for (monday|tuesday|wednesday|thursday|friday|saturday|sunday)", query)
+    if revision:
+        return (f"For {revision[1].title()}, here is a sample 60-minute revision plan. Spend 10 minutes recalling "
+                "the topic from memory, 25 minutes on practice questions, 5 minutes on a break, "
+                "15 minutes correcting missed questions, and 5 minutes choosing what to revisit. "
+                "Which subjects and how much time do you have?")
+    return _domain_math(text)
+
+
+def _domain_math(text):
+    number = r"-?\d{1,12}(?:\.\d{1,6})?"
+    query = text.strip().rstrip("?.!").strip()
+    discount = re.fullmatch(rf"(?:calculate|find|what is) (?:a |the )?({number})\s*% discount (?:on|off) ([₹$£€]?)\s*({number})", query, re.I)
+    if discount:
+        percent, currency, price = discount.groups()
+        p, amount = Decimal(percent), Decimal(price)
+        if 0 <= p <= 100 and amount >= 0:
+            saving = p * amount / 100
+            return f"Discount {currency}{saving:f}. Final price {currency}{amount-saving:f}."
+    mean = re.fullmatch(rf"(?:find|calculate|what is) (?:the )?(?:mean|average) of ((?:{number}\s*(?:,\s*(?:and\s+)?|\s+and\s+)){number}(?:(?:,\s*(?:and\s+)?|\s+and\s+){number})*)", query, re.I)
+    if mean:
+        values = list(map(Fraction, re.findall(number, mean[1])))
+        return f"The mean is {sum(values) / len(values)}."
+    linear = re.fullmatch(rf"(?:solve\s+)?([+-]?\d{{0,12}})x\s*([+-])\s*({number})\s*=\s*({number})", query, re.I)
+    if linear:
+        coefficient, sign, constant, rhs = linear.groups()
+        a = {"": 1, "+": 1, "-": -1}.get(coefficient)
+        if a is None:
+            a = int(coefficient)
+        b = Fraction(constant) * (1 if sign == "+" else -1)
+        if a:
+            return f"x = {(Fraction(rhs) - b) / a}."
+        return "Every x satisfies the equation." if b == Fraction(rhs) else "The equation has no solution."
+    return None
 
 
 def _math(text: str) -> str | None:
@@ -260,6 +307,9 @@ def answer(text: str) -> str | None:
         return f"I'm {_me()}, your assistant on this computer. I can open apps, play music, send messages, read your screen, search the web and answer questions."
     if _HOW.match(t):
         return "All systems running smoothly. What can I do for you?"
+    domain = direct_study_answer(t)
+    if domain:
+        return domain
     conv = _convert(t)
     if conv:
         return conv

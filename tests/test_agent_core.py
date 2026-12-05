@@ -110,8 +110,10 @@ def test_missing_required_argument_never_reaches_the_tool():
 def test_numbers_and_booleans_from_voice_are_converted():
     seen = {}
     reg = registry({"t": lambda parameters: seen.update(parameters) or "ok"}, {"t": {"type": "OBJECT", "properties": {"n": {"type": "INTEGER"}, "b": {"type": "BOOLEAN"}, "s": {"type": "INTEGER"}}}})
-    reg.execute("t", {"n": "7", "b": "true", "s": "not a number"})
-    assert seen == {"n": 7, "b": True, "s": "not a number"}
+    invalid = reg.execute("t", {"n": "7", "b": "true", "s": "not a number"})
+    assert invalid.error_kind.value == "validation" and seen == {}
+    reg.execute("t", {"n": "7", "b": "true", "s": "-4"})
+    assert seen == {"n": 7, "b": True, "s": -4}
 
 
 def test_crash_becomes_a_failure_not_an_exception():

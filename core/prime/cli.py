@@ -71,7 +71,15 @@ def main(argv=None):
     elif args.auto_local:
         gateway = {name: AutoLocalGateway(selected.query, name) for name in selected.agents}
     elif args.local_model:
-        if args.model or args.local_model not in LocalGateway.installed():
+        import requests
+        try:
+            installed = LocalGateway.installed()
+        except (requests.RequestException, AttributeError, KeyError, TypeError, ValueError) as exc:
+            # Fail closed: no traceback, no other provider. Same exit code as a run that could not complete.
+            print(f"Local model service unavailable at 127.0.0.1:11434 ({type(exc).__name__}). Start Ollama, "
+                  "use --auto-local, or run without a model for deterministic tools.", file=sys.stderr)
+            return 2
+        if args.model or args.local_model not in installed:
             parser.error("Select one installed local model")
         gateway = LocalGateway(args.local_model)
     elif args.model:

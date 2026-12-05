@@ -158,6 +158,7 @@ class DashboardServer:
         self._token_keys: dict[str, str]  = {}   # auth_token → session_key
         self._aes_cache:  dict[str, bytes]= {}   # session_key → AES bytes
         self._clients: set[WebSocket]     = set()
+        self._socket_tokens: dict         = {}   # open WebSocket → the bearer token it connected with
         self._history: list[dict]         = []
         self._command_queue               = asyncio.Queue()
         self._wake_callback               = None
@@ -224,11 +225,25 @@ class DashboardServer:
             self._history = self._history[-300:]
         dead: set[WebSocket] = set()
         for ws in list(self._clients):
+            if self._socket_tokens.get(ws) not in self._tokens:     # revoked: never send it anything again
+                dead.add(ws)
+                continue
             try:
                 await ws.send_json(msg)
             except Exception:
                 dead.add(ws)
         self._clients -= dead
+
+    async def _close_revoked_sockets(self) -> None:
+        """Close every open socket (chat feed or phone microphone) whose token is no longer valid."""
+        for ws, tok in list(self._socket_tokens.items()):
+            if tok not in self._tokens:
+                self._socket_tokens.pop(ws, None)
+                self._clients.discard(ws)
+                try:
+                    await ws.close(code=4001)
+                except Exception:
+                    pass
 
     # ── FastAPI app ───────────────────────────────────────────────────────
 
@@ -387,6 +402,15 @@ class DashboardServer:
                 return JSONResponse({"error": "Unauthorized"}, status_code=401)
             count = len(self._device_sessions)
             self._device_sessions.clear()
+            # Revoking devices must also end the bearer tokens already handed out (they never expire on their own).
+            # The caller keeps theirs so the person revoking is not locked out mid-action.
+            caller = req.headers.get("authorization", "").removeprefix("Bearer ").strip()
+            for tok in list(self._tokens):
+                if tok != caller:
+                    self._tokens.discard(tok)
+                    self._token_keys.pop(tok, None)
+            self._pending_keys.clear()                   # a pairing code still on screen must not work afterwards
+            await self._close_revoked_sockets()          # open phone tabs stop receiving the conversation at once
             return JSONResponse({"ok": True, "revoked": count})
 
         @app.post("/api/command")
@@ -425,21 +449,26 @@ class DashboardServer:
                 await websocket.close(code=4001)
                 return
             await websocket.accept()
+            self._socket_tokens[websocket] = tok
             asyncio.create_task(self.broadcast(
                 {"type": "sys", "text": "Phone microphone live."}
             ))
             try:
                 while True:
                     data = await websocket.receive_bytes()
+                    if tok not in self._tokens:          # revoked while the microphone was streaming
+                        await websocket.close(code=4001)
+                        break
                     try:
                         self._phone_audio_queue.put_nowait(
                             {"data": data, "mime_type": "audio/pcm"}
                         )
                     except asyncio.QueueFull:
                         pass  # drop frame rather than block
-            except WebSocketDisconnect:
+            except (WebSocketDisconnect, RuntimeError):     # RuntimeError: the server closed it (revoked)
                 pass
             finally:
+                self._socket_tokens.pop(websocket, None)
                 asyncio.create_task(self.broadcast(
                     {"type": "sys", "text": "Phone microphone stopped."}
                 ))
@@ -526,9 +555,12 @@ class DashboardServer:
             tok = token.strip()
             if not tok or tok not in self._tokens:
                 return JSONResponse({"error": "Unauthorized"}, status_code=401)
-            safe = re.sub(r'[/\\]', '', filename)
-            path = self._uploads_dir / safe
-            if not path.exists() or not path.is_file():
+            # Same sanitiser as uploads (drops drive letters such as "D:" and any path part), then the resolved
+            # file must sit directly in the uploads folder: "D:main.py" used to resolve outside it.
+            safe = _safe_filename(filename)
+            folder = self._uploads_dir.resolve()
+            path = (folder / safe).resolve()
+            if path.parent != folder or not path.is_file():
                 return JSONResponse({"error": "Not found"}, status_code=404)
             return FileResponse(str(path), filename=safe)
 
@@ -539,6 +571,7 @@ class DashboardServer:
                 await websocket.close(code=4001)
                 return
             await websocket.accept()
+            self._socket_tokens[websocket] = tok
             self._clients.add(websocket)
             for entry in self._history[-50:]:
                 try:
@@ -548,6 +581,9 @@ class DashboardServer:
             try:
                 while True:
                     data = await websocket.receive_json()
+                    if tok not in self._tokens:          # revoked while this socket was open
+                        await websocket.close(code=4001)
+                        break
                     if data.get("type") == "command":
                         enc = data.get("enc", "")
                         t   = self._decrypt(tok, enc) if enc else (data.get("text") or "").strip()
@@ -555,10 +591,11 @@ class DashboardServer:
                             await self._command_queue.put(t)
                             if self._wake_callback:
                                 self._wake_callback()
-            except WebSocketDisconnect:
+            except (WebSocketDisconnect, RuntimeError):     # RuntimeError: the server closed it (revoked)
                 pass
             finally:
                 self._clients.discard(websocket)
+                self._socket_tokens.pop(websocket, None)
 
         return app
 

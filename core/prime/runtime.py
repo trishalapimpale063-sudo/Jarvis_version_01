@@ -261,6 +261,10 @@ class Coordinator:
         if len(by_agent) != len(scopes) or not by_agent.keys() <= set(route.agents):
             raise ValueError("Scope must belong to one selected specialist")
         for scope in scopes:
+            if scope.online:
+                from core import egress
+                if egress.blocks_cloud():           # the worker is another process: refuse the grant here
+                    raise ValueError("Local-only mode is on, so online research is switched off.")
             if scope.online and (scope.agent_id != "oracle" or scope.files):
                 raise ValueError("Choose local documents or an authorized public research objective")
             if scope.files:

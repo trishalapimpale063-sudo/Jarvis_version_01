@@ -21,7 +21,9 @@ class OmniGateway:
         return (inputs * self.input_price + outputs * self.output_price) / 1_000_000
 
     def settings(self):
-        from core import omniroute
+        from core import egress, omniroute
+        if egress.blocks_cloud():          # OmniRoute forwards to cloud models, even from localhost
+            raise TaskStop("provider_unavailable", "Local-only mode is on: OmniRoute forwards to cloud models, so it is not used.")
         settings = omniroute.settings()
         uri = urlsplit(settings["url"])
         if (not omniroute.enabled() or (uri.scheme != "https" and uri.hostname not in ("localhost", "127.0.0.1", "::1"))):

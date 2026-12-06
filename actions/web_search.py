@@ -105,6 +105,8 @@ def _wikipedia_search(query: str, max_results: int = 4) -> list[dict]:
 def _ddg_search(query: str, max_results: int = 6) -> list[dict]:
     results = []
     try:
+        from core import egress
+        egress.require_network("DuckDuckGo search")    # native client: the audit hook cannot see it
         try:
             from ddgs import DDGS
         except ImportError:
@@ -149,6 +151,8 @@ def _ddg_news(query: str, max_results: int = 8) -> list[dict]:
     """News search — returns actual articles, not website homepages. DuckDuckGo first, then Google News' feed."""
     results = []
     try:
+        from core import egress
+        egress.require_network("DuckDuckGo search")    # native client: the audit hook cannot see it
         try:
             from ddgs import DDGS
         except ImportError:

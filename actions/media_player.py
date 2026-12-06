@@ -101,6 +101,8 @@ def _search_urls(query: str, limit: int = 10) -> list[dict]:
     """[{'url','title'}] from the web: DuckDuckGo library → DuckDuckGo HTML → Bing."""
     res: list[dict] = []
     try:
+        from core import egress
+        egress.require_network("DuckDuckGo search")    # native client: the audit hook cannot see it
         try:
             from ddgs import DDGS                      # type: ignore
         except ImportError:

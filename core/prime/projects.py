@@ -81,6 +81,10 @@ class Projects:
                 or any(a not in VERSIONS for a in route.agents)
             ):
                 raise ValueError("Select a recognized specialist")
+            if scope and scope.online:
+                from core import egress
+                if egress.blocks_cloud():
+                    raise ValueError("Local-only mode is on, so online research is switched off.")
             if scope and scope.online and (scope.agent_id != "oracle" or scope.files):
                 raise ValueError(
                     "Public research requires a separate ORACLE text objective"

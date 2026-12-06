@@ -326,6 +326,9 @@ def _make_response(text: str):
 def _try_route(contents, config):
     """Return a GenerateContentResponse from OmniRoute, or None to let Gemini handle it.
     Raises OmniRouteError only when settings say fallback is off."""
+    from core import egress
+    if egress.blocks_cloud():          # OmniRoute listens on this PC but forwards to cloud models
+        raise OmniRouteError("Local-only mode is on, so OmniRoute (a gateway to cloud models) is not used.")
     st = settings()
     if not (st["enabled"] and not _placeholder(st["api_key"])) or _is_down():
         return None

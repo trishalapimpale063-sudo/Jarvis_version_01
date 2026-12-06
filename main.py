@@ -3035,6 +3035,16 @@ class JarvisLive:
         connection to Gemini Live. Does NOT manage or tear down the microphone/speaker streams.
         """
         while True:
+            from core import egress
+            if egress.blocks_cloud():          # LOCAL ONLY: cloud voice stays off; checked again every 2 s
+                self._set_conn_ui("offline")
+                if not getattr(self, "_local_only_noted", False):
+                    self._local_only_noted = True
+                    self.ui.write_log("SYS: Local-only mode is on: cloud voice (Gemini Live) is off. "
+                                      "Typed requests use local tools only.")
+                await asyncio.sleep(2.0)
+                continue
+            self._local_only_noted = False
             t_connect_start = time.monotonic()
             _resumed_with = self._resume_handle is not None
             connect_cm = None
@@ -3276,8 +3286,11 @@ class JarvisLive:
         audio_devices.configure(SEND_SAMPLE_RATE, RECEIVE_SAMPLE_RATE, input_muted=lambda: self.ui.muted)
         audio_devices.prefetch()
 
-        # Start optional dashboard
+        # Start optional dashboard (not in local_only: it sends the conversation to a phone, and nothing leaves this PC)
+        from core import egress
         try:
+            if egress.blocks_cloud():
+                raise RuntimeError("local-only mode is on")
             from dashboard.server import DashboardServer
             self._dashboard = DashboardServer()
             self._dashboard.set_connect_callback(self._on_phone_connected)
@@ -3300,7 +3313,7 @@ class JarvisLive:
             tg.create_task(self._forever("connection badge", self._run_conn_badge))
             if self._dashboard:
                 tg.create_task(self._forever("phone audio", self._relay_phone_audio))
-            if _os_env.name == "nt":
+            if _os_env.name == "nt" and not egress.blocks_cloud():     # JARVIS Anywhere is remote access: off in local_only
                 from anywhere.gateway import run_in_jarvis
                 tg.create_task(self._forever("Anywhere", lambda: run_in_jarvis(self._brain)))
             tg.create_task(self._forever("connection", self._run_gemini_session_supervisor))
@@ -3319,6 +3332,11 @@ def main():
         diag_log.install(BASE_DIR / "logs")     # logs/jarvis.log (secrets redacted, rotates at 2 MB)
     except Exception:
         pass
+    try:
+        from core import egress
+        egress.install()                        # operating mode; in local_only nothing leaves this PC (WP-007)
+    except Exception as e:
+        print(f"[Egress] not started: {e}")
     try:
         from core import omniroute
         omniroute.install()                     # plain-text LLM calls -> local OmniRoute gateway (falls back to Gemini)

@@ -39,6 +39,8 @@ def main(argv=None):
     ask.add_argument("--dollars", type=float, default=0)
     ask.add_argument("--model-calls", type=int, default=2)
     args = parser.parse_args(argv)
+    from core import egress
+    egress.install()                       # local_only (ai_mode) applies to diagnostics too
     host = Coordinator()
     if args.cmd == "list":
         print(json.dumps({a: host.registry.state(a) for a in VERSIONS}, indent=2))
@@ -63,6 +65,9 @@ def main(argv=None):
             parser.error("Select one specialist and a regular file.")
         with args.file.open("rb") as f:
             scopes.append(snapshot(args.agent, args.file.name, f.read(240001)))
+    if args.online and egress.blocks_cloud():
+        print("Local-only mode is on, so online research is switched off. Switch ai_mode to cloud to use --online.", file=sys.stderr)
+        return 2
     if args.online:
         scopes.append(AgentContext("oracle", online=True))
     gateway = None

@@ -18,6 +18,10 @@ async def consult(text, cancel, *, agent=None, scope=None, desktop_checked=False
         if project is not None:
             return project
     host = host or coordinator()
+    if scope is not None and scope.online:
+        from core import egress
+        if egress.blocks_cloud():
+            return "Local-only mode is on, so online research is switched off. Untick 'online' in the Command Center, or switch ai_mode to cloud."
     route = Route("C", (agent,), text) if agent else classify(text, desktop_checked=desktop_checked)
     if route.category == "clarify":
         return "What would you like " + (route.agents[0].upper() if route.agents else "JARVIS") + " to analyze?"

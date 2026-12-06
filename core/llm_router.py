@@ -89,6 +89,10 @@ class NoProviderError(LLMError):
     pass
 
 
+class LocalOnlyError(NoProviderError):
+    """Local-only mode is on (core/egress.py): no cloud provider may be called."""
+
+
 @dataclass
 class LLMResult:
     text: str = ""
@@ -778,6 +782,10 @@ def chat(messages: list[dict], *, tools: list[dict] | None = None, tier: str = "
          prefer=None, cancel: threading.Event | None = None, timeout: float = 90.0, task: str | None = None) -> LLMResult:
     """Run one model turn. `tools` are Gemini-style declarations (uppercase types); they are
     converted per provider. `task` names the kind of job (see TASK_PROFILES). Raises LLMError when every provider failed."""
+    from core import egress
+    if egress.blocks_cloud():          # refused before any provider is tried; the audit hook backs this up
+        raise LocalOnlyError("Local-only mode is on, so cloud AI providers are switched off. Local tools still work; "
+                             "switch ai_mode to cloud to use them again.", "local_only")
     profile = TASK_PROFILES.get(task or "", {})
     hard = hard or bool(profile.get("hard"))
     need_vision = need_vision or bool(profile.get("need_vision"))

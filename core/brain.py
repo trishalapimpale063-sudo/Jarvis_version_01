@@ -149,6 +149,9 @@ def clean_tool_text(s: str) -> str:
 
 
 def friendly_error(e: Exception) -> str:
+    if isinstance(e, router.LocalOnlyError):
+        return ("Local-only mode is on, so I can't use a cloud AI model for this. Local tools still work. "
+                "To allow cloud answers again, set ai_mode to cloud.")
     if isinstance(e, router.NoProviderError):
         return ("I don't have an AI key to think with yet. Open **⚙ Settings → Setup** and add a "
                 "DeepSeek, OpenAI or Gemini key, then ask me again.")
@@ -456,6 +459,9 @@ class Brain:
     def _ask_live(self, text: str, sink: _Sink) -> Optional[str]:
         """Every written-answer model failed: the live voice model answers instead and its words become the text."""
         if self.live_answer is None:
+            return None
+        from core import egress
+        if egress.blocks_cloud():          # the live voice model is a cloud model too: never a fallback in local_only
             return None
         try:
             sink.chunk(router.RESET)

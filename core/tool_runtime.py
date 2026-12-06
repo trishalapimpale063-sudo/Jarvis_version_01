@@ -120,6 +120,10 @@ def invoke(name: str, args: dict | None, call: Callable[[dict], object], decl: d
         return ToolResult.failure(str(name), "Unknown or mismatched tool name.", ErrorKind.VALIDATION)
     if args is not None and not isinstance(args, dict):
         return ToolResult.failure(name, "Tool arguments must be an object.", ErrorKind.VALIDATION)
+    from core import egress
+    refusal = egress.tool_refusal(name)          # local_only: tools that need the internet do not run (WP-007)
+    if refusal:
+        return ToolResult.failure(name, refusal, ErrorKind.PERMISSION)
     params = coerce_args(decl, args or {})
     schema = (decl or {}).get("parameters", {})
     # The permissions module also knows alternative argument forms for legacy tools.
